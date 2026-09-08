@@ -1,0 +1,81 @@
+{
+  "project_name": "Little Sprouts Preschool & Activity Centre",
+  "archetype": "Vibrant Modern Editorial & Playful Trust",
+  "theme_mode": "Light Public Marketing Site with Dark Navy Accents & Sleek Admin Panel",
+  "colors": {
+    "primary_navy": "#0F172A",
+    "primary_navy_dark": "#0A1128",
+    "primary_navy_light": "#1E293B",
+    "lime_yellow": "#CCFF00",
+    "lime_yellow_light": "#D9F99D",
+    "lime_yellow_vibrant": "#A3E635",
+    "lime_yellow_dark": "#65A30D",
+    "background": "#FDFBF7",
+    "surface": "#FFFFFF",
+    "surface_muted": "#F8FAFC",
+    "card_border": "#E2E8F0",
+    "text_main": "#0F172A",
+    "text_muted": "#64748B",
+    "accent_sky": "#0284C7",
+    "accent_coral": "#F43F5E",
+    "accent_amber": "#D97706"
+  },
+  "typography": {
+    "heading_font": "Plus Jakarta Sans, Outfit, sans-serif",
+    "body_font": "Inter, DM Sans, sans-serif",
+    "accent_font": "Fredoka, Caveat, cursive",
+    "scales": {
+      "hero_title": "text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.1]",
+      "section_title": "text-3xl sm:text-4xl font-bold tracking-tight text-slate-900",
+      "card_title": "text-xl font-bold text-slate-900",
+      "body": "text-base text-slate-600 leading-relaxed",
+      "eyebrow": "text-xs font-bold uppercase tracking-[0.2em] text-lime-700 bg-lime-100 px-3 py-1 rounded-full inline-block"
+    }
+  },
+  "layout_and_spacing": {
+    "container": "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8",
+    "section_padding": "py-16 sm:py-24",
+    "card_padding": "p-6 sm:p-8",
+    "border_radius": {
+      "card": "rounded-2xl sm:rounded-3xl",
+      "button": "rounded-full",
+      "badge": "rounded-full"
+    }
+  },
+  "components_structure": {
+    "navigation": "Glassmorphic header with dark navy background (bg-slate-900/90 backdrop-blur-md), sprout logo with glowing lime yellow icon, navigation links (About, Classrooms, Fees & Prospectus, Activities, Contact & FAQ), and 'Book a Tour' CTA button.",
+    "hero_section": "Kinetic hero section featuring split hero banner, headline 'Where Little Minds Blossom into Bright Futures', animated drifting marquee banner with key selling points, quick stats pills (1:8 Ratio, Safe Campus, STEAM Learning), and CTA buttons ('Schedule a Visit' and 'Explore Prospectus').",
+    "about_manifesto": "Editorial storytelling layout with 3 interactive chapters: Our Philosophy, Safety First, and STEAM Curriculum. Includes Founder's Note & interactive milestone timeline.",
+    "classrooms_gallery": "Interactive filterable gallery (Playgroup, Nursery, Kindergarten, Activity Studio, Outdoor Playground) with real high-res images, lightbox expansion, classroom specs (Age group, capacity, educator details).",
+    "prospectus_and_fees": "Transparent fee breakdown calculator & cards, downloadable prospectus preview modal, inclusions checklist, flexible daycare timing slots.",
+    "admission_enquiry": "Multi-step interactive parent enquiry form (Child info, preferred timing, visit date picker, message) with instant validation and Sonner toast notification.",
+    "contact_and_help_center": "Interactive FAQ accordion, school contact card (Phone, Email, Address, Operating Hours), Google Maps interactive preview iframe/card, emergency contact callout.",
+    "seo_and_google_schema": "Dedicated SEO details section displaying live SEO schema preview, local search ranking keywords, meta tags summary, and search engine preview card.",
+    "admin_cms_panel": "Secure admin dashboard accessible via modal/route with tabs: Overview Analytics, Content Editor (edit school name, tagline, hero text, contact info), Fee & Prospectus Manager, Photo Gallery CMS, and Enquiry Submissions Tracker."
+  },
+  "image_urls": {
+    "hero_classroom": "https://images.unsplash.com/photo-1786292949404-084cbd10c7b1?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzV8MHwxfHNlYXJjaHw0fHxwcmVzY2hvb2wlMjBjaGlsZHJlbiUyMGNsYXNzcm9vbSUyMGxlYXJuaW5nJTIwcGxheWluZ3xlbnwwfHx8fDE3ODg1OTg3MzR8MA&ixlib=rb-4.1.0&q=85",
+    "kids_playing_toys": "https://images.unsplash.com/photo-1761208663763-c4d30657c910?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzV8MHwxfHNlYXJjaHwxfHxwcmVzY2hvb2wlMjBjaGlsZHJlbiUyMGNsYXNzcm9vbSUyMGxlYXJuaW5nJTIwcGxheWluZ3xlbnwwfHx8fDE3ODg1OTg3MzR8MA&ixlib=rb-4.1.0&q=85",
+    "kids_learning_table": "https://images.unsplash.com/photo-1777056491418-d4ff81a4ad92?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzV8MHwxfHNlYXJjaHwyfHxwcmVzY2hvb2wlMjBjaGlsZHJlbiUyMGNsYXNzcm9vbSUyMGxlYXJuaW5nJTIwcGxheWluZ3xlbnwwfHx8fDE3ODg1OTg3MzR8MA&ixlib=rb-4.1.0&q=85",
+    "playground_swings": "https://images.unsplash.com/photo-1746010531981-3bd12f88e5ce?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwyfHxkYXljYXJlJTIwa2lkcyUyMHBsYXlncm91bmQlMjBhY3Rpdml0aWVzJTIwYXJ0fGVufDB8fHx8MTc4ODU5ODczNHww&ixlib=rb-4.1.0&q=85",
+    "outdoor_rainbow_path": "https://images.unsplash.com/photo-1763218812866-a237afef2cc0?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwzfHxkYXljYXJlJTIwa2lkcyUyMHBsYXlncm91bmQlMjBhY3Rpdml0aWVzJTIwYXJ0fGVufDB8fHx8MTc4ODU5ODczNHww&ixlib=rb-4.1.0&q=85",
+    "aerial_play_area": "https://images.unsplash.com/photo-1707760457564-4a5bc08be1cc?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxkYXljYXJlJTIwa2lkcyUyMHBsYXlncm91bmQlMjBhY3Rpdml0aWVzJTIwYXJ0fGVufDB8fHx8MTc4ODU5ODczNHww&ixlib=rb-4.1.0&q=85"
+  },
+  "instructions_to_main_agent": [
+    "Create a hybrid website with public marketing pages and an inline or modal-accessible CMS Admin Panel so the owner can edit site text, images, fee structure, and manage parent enquiries in real time.",
+    "Implement the exact color palette: Navy Blue (#0F172A) as primary structure/headers/buttons, Vibrant Lime Yellow (#CCFF00 / #A3E635 / #D9F99D) for high-impact accents, badges, highlights, and CTAs, on a warm organic background (#FDFBF7).",
+    "Add framer-motion scroll animations, smooth hover states, responsive bento grids, and a slow drifting text marquee.",
+    "Ensure all interactive elements have data-testid attributes (e.g., data-testid='nav-book-tour-btn', data-testid='admission-form-submit', data-testid='admin-login-btn').",
+    "Include full enquiry form submission logic with Sonner toasts and local storage or state persistence so submitted enquiries immediately show up in the Admin Panel.",
+    "Provide a downloadable Prospectus preview modal with sample fee tables, timing schedules, and activity details.",
+    "In the Admin CMS panel, allow editing school name, tagline, phone, email, fee plans, adding new gallery images, and marking enquiries as 'Tour Scheduled' or 'Contacted'."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "Avoid generic AI designs. Use bold editorial typography, generous spacing, high contrast, and polished micro-interactions.",
+    "Dark colors look good when used independently without gradients. DO NOT use dark colors as gradients.",
+    "Every interaction needs micro-animations - hover states, transitions, entrance animations. Static = dead.",
+    "Containers with borders must have internal padding (p-6 or p-8) to prevent text collision.",
+    "All interactive elements MUST include data-testid attributes in kebab-case.",
+    "Use Sonner for toasts."
+  ]
+}

@@ -1,0 +1,352 @@
+from dotenv import load_dotenv
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / ".env")
+
+import os
+import uuid
+import asyncio
+import logging
+from datetime import datetime, timezone, timedelta
+from typing import Optional
+
+import bcrypt
+import jwt
+from fastapi import FastAPI, APIRouter, HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel
+
+mongo_url = os.environ["MONGO_URL"]
+client = AsyncIOMotorClient(mongo_url)
+db = client[os.environ["DB_NAME"]]
+
+app = FastAPI(title="Little Sprouts Preschool API")
+api_router = APIRouter(prefix="/api")
+
+JWT_SECRET = os.environ["JWT_SECRET"]
+JWT_ALGORITHM = "HS256"
+ADMIN_EMAIL = os.environ["ADMIN_EMAIL"].lower()
+ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger(__name__)
+
+from notifications import notify_owner_admission, notify_owner_admission_whatsapp, notify_owner_admission_meta
+
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(plain: str, hashed: str) -> bool:
+    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+
+def create_token(email: str) -> str:
+    payload = {"sub": email, "role": "admin", "exp": datetime.now(timezone.utc) + timedelta(hours=12)}
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+security = HTTPBearer(auto_error=False)
+
+
+async def get_admin(creds: HTTPAuthorizationCredentials = Depends(security)):
+    if not creds:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = await db.users.find_one({"email": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+class LoginInput(BaseModel):
+    email: str
+    password: str
+
+
+class EnquiryInput(BaseModel):
+    parent_name: str
+    child_name: str
+    child_age: str
+    phone: str
+    email: str
+    program: str = ""
+    preferred_timing: str = ""
+    visit_date: str = ""
+    message: str = ""
+
+
+class GalleryInput(BaseModel):
+    url: str
+    caption: str = ""
+    category: str = "Classrooms"
+
+
+class StatusInput(BaseModel):
+    status: str
+
+
+class AdmissionInput(BaseModel):
+    child_name: str
+    dob: str = ""
+    gender: str = ""
+    class_applying: str
+    parent_name: str
+    relation: str = ""
+    phone: str
+    whatsapp: str = ""
+    email: str
+    address: str = ""
+    message: str = ""
+
+
+DEFAULT_CONTENT = {
+    "key": "main",
+    "school_name": "MINI MILLENNIALS",
+    "tagline": "Preschool & Daycare Activity Centre",
+    "hero_line1": "Where",
+    "hero_line2": "growing minds",
+    "hero_line3": "bloom.",
+    "hero_subtitle": "A joyful preschool, daycare and activity centre in the heart of Kolkata, where children aged 1.5–5.5 learn through play, imagination and gentle structure.",
+    "hero_image": "/classroom-1.jpg",
+    "established": "2026",
+    "admissions_note": "Admissions Open 2026–27",
+    "about_intro": "Mini Millennials, Kolkata, began with one simple belief — childhood deserves wonder. Our campus blends the warmth of a home with the curiosity of a laboratory, giving every child room to grow roots and wings at their own pace.",
+    "founder_note": "We don't prepare children for school. We prepare them for life — one story, one muddy puddle, one 'why?' at a time.",
+    "founder_name": "The Mini Millennials Team",
+    "founder_role": "Founders & Centre Heads",
+    "stats": [
+        {"value": "1:8", "label": "Teacher–Child Ratio"},
+        {"value": "100%", "label": "Safe, CCTV-secured Campus"},
+        {"value": "40+", "label": "Weekly Activities"},
+        {"value": "4", "label": "Classes from Playgroup to UKG"},
+    ],
+    "chapters": [
+        {"title": "Our Philosophy", "text": "Childhood is not a race. We follow a play-based, child-led approach where curiosity sets the syllabus. Every day blends free exploration with gentle routines — circle time, stories, art, music and outdoor play — so children build confidence, language and friendships naturally."},
+        {"title": "Safety First, Always", "text": "CCTV-monitored classrooms, verified and trained staff, secure pick-up gates, child-safe furniture and pediatric first-aid certified educators. Parents receive daily photo updates, and our doors open only for authorised guardians. Nothing matters more than your child's safety."},
+        {"title": "Play-Meets-Purpose Curriculum", "text": "Our STEAM-powered curriculum turns play into preparation — sensory bins become science labs, block corners become engineering studios, and story time builds early literacy. By kindergarten, our sprouts are reading-ready, number-confident and endlessly curious."},
+    ],
+    "classes": [
+        {"name": "Playgroup", "age": "1.5 – 2.5 yrs", "essay": "Our playgroup is a warm, sunlit world built for a child's very first steps into learning. Soft play corners, sensory bins, picture books and gentle music fill the room, while loving educators guide toddlers through songs, rhymes and free exploration. There is no pressure here — only play with purpose. By the end of playgroup, children separate from parents happily, follow simple routines, speak early words and phrases, learn to share and take turns, and build strong motor skills through climbing, stacking and scribbling. Most importantly, they fall in love with coming to school — the finest foundation a child can get."},
+        {"name": "Nursery", "age": "2.5 – 3.5 yrs", "essay": "Nursery at Mini Millennials turns curiosity into confidence. Our classrooms buzz with storytelling, puppet shows, art, sand and water play, and joyful early-phonics games. Children discover letters, numbers, colours and shapes through hands-on activity stations instead of rote drills, while circle time builds language, listening and friendship. Outdoor play keeps growing bodies strong. By the end of nursery, children speak in full sentences, hold crayons with control, count objects, recite rhymes from memory, express their needs clearly and play cooperatively with classmates — curious, happy and fully ready for the gentle structure of kindergarten."},
+        {"name": "Lower Kindergarten", "age": "3.5 – 4.5 yrs", "essay": "Lower Kindergarten is where little learners become little readers. Through phonics, pattern games and playful writing practice, children begin blending sounds, tracing letters and recognising everyday words. Number work comes alive with blocks, beads and real-life counting, while theme-based projects on family, seasons, animals and festivals widen their world. Art, music and role play keep imagination at the centre of every day. By the end of Lower Kindergarten, children read simple words, write letters and numbers, speak confidently before classmates, follow multi-step instructions and show growing independence in their daily routines."},
+        {"name": "Upper Kindergarten", "age": "4.5 – 5.5 yrs", "essay": "Upper Kindergarten prepares children to walk into big school with their heads held high. Reading grows from words to sentences and small storybooks; writing flows from letters to words and simple sentences; maths explores numbers, patterns, comparisons and early addition — all through games, never pressure. Children lead show-and-tell, work in teams, solve little problems and take charge of classroom jobs, building responsibility and self-belief. By the end of Upper Kindergarten, a Mini Millennials graduate reads independently, writes neatly, thinks logically, asks wonderful questions and manages their own belongings — school-ready, socially confident and emotionally secure."},
+    ],
+    "fees": [
+        {"name": "Playgroup", "age": "1.5 – 2.5 yrs", "price": "₹2,800", "period": "/month", "popular": False, "features": ["9 AM – 12 PM · Mon–Fri", "Play-based learning", "Snacks included", "1:8 educator ratio"]},
+        {"name": "Nursery", "age": "2.5 – 3.5 yrs", "price": "₹3,200", "period": "/month", "popular": True, "features": ["9 AM – 12 PM · Mon–Fri", "Phonics & early numeracy", "Art, music & movement", "Snacks included"]},
+        {"name": "Lower Kindergarten", "age": "3.5 – 4.5 yrs", "price": "₹3,500", "period": "/month", "popular": False, "features": ["9 AM – 12 PM · Mon–Fri", "Reading & writing readiness", "STEAM projects", "Weekly assessments"]},
+        {"name": "Upper Kindergarten", "age": "4.5 – 5.5 yrs", "price": "₹3,800", "period": "/month", "popular": False, "features": ["9 AM – 12 PM · Mon–Fri", "School-readiness program", "Confident public speaking", "Weekly assessments"]},
+    ],
+    "timings": [
+        {"label": "School Hours (All Classes)", "time": "9:00 AM – 12:00 PM"},
+        {"label": "Office Hours", "time": "9:00 AM – 12:00 PM"},
+    ],
+    "faqs": [
+        {"q": "What is the right age for admission?", "a": "We welcome children from 1.5 years into Playgroup, 2.5 years into Nursery, 3.5 years into Lower Kindergarten and 4.5 years into Upper Kindergarten. Classes run 9:00 AM to 12:00 PM, Monday to Friday, and admissions are open throughout the year, subject to seat availability."},
+        {"q": "Do you provide meals and snacks?", "a": "Yes. Our in-house kitchen prepares fresh, nutritionist-planned vegetarian meals and snacks. Menus rotate weekly and are shared with parents every Monday. We happily accommodate allergies and dietary preferences."},
+        {"q": "How do you keep children safe?", "a": "Our campus is CCTV-monitored with secure, guard-manned gates. All staff are background-verified and first-aid certified. Children are released only to authorised guardians with photo ID, and parents receive daily updates and photos."},
+        {"q": "My child is not potty trained. Is that okay?", "a": "Absolutely. Our educators gently support toilet training in partnership with parents, following each child's readiness and routine. Just send a change of clothes — we handle the rest with patience and care."},
+        {"q": "How can I reach the school office?", "a": "Call or WhatsApp us on 90625 13155 or 90515 25896 between 9:00 AM and 12:00 PM, Monday to Friday. You can also email minimillennials2026@gmail.com — we usually reply within a few hours."},
+        {"q": "How can fees be paid?", "a": "Fees can be paid monthly, quarterly or annually via UPI, bank transfer or card at the school office. Annual plans carry a concession, and sibling discounts apply to the younger child. Visit us at 25A, Shamsul Huda Road, Kolkata 700017 for the detailed fee prospectus."},
+    ],
+    "contact": {
+        "phone": "90625 13155",
+        "phone2": "90515 25896",
+        "email": "minimillennials2026@gmail.com",
+        "address": "25A, Shamsul Huda Road, Ground Floor, Kolkata 700017, West Bengal, India",
+        "hours": "Mon – Fri · 9:00 AM – 12:00 PM (School & Office)",
+        "map_url": "https://www.google.com/maps?q=25A+Shamsul+Huda+Road,+Kolkata+700017&output=embed",
+        "instagram": "mini._millennials",
+        "facebook": "mini.millennials1",
+    },
+    "seo": {
+        "title": "MINI MILLENNIALS | Preschool & Daycare Activity Centre, Kolkata",
+        "description": "MINI MILLENNIALS — where growing minds bloom. Preschool, daycare and activity centre at Shamsul Huda Road, Kolkata for ages 1.5–5.5. Playgroup to Upper Kindergarten. Call or WhatsApp 90625 13155.",
+        "keywords": "preschool in kolkata, daycare in kolkata, playgroup, nursery admission kolkata, lower kindergarten, upper kindergarten, mini millennials, preschool shamsul huda road, activity centre for kids",
+    },
+}
+
+SEED_GALLERY = [
+    {"url": "https://images.unsplash.com/photo-1786292949404-084cbd10c7b1?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzV8MHwxfHNlYXJjaHw0fHxwcmVzY2hvb2wlMjBjaGlsZHJlbiUyMGNsYXNzcm9vbSUyMGxlYXJuaW5nJTIwcGxheWluZ3xlbnwwfHx8fDE3ODg1OTg3MzR8MA&ixlib=rb-4.1.0&q=85", "caption": "Sunlit kindergarten classroom", "category": "Kindergarten"},
+    {"url": "https://images.unsplash.com/photo-1761208663763-c4d30657c910?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzV8MHwxfHNlYXJjaHwxfHxwcmVzY2hvb2wlMjBjaGlsZHJlbiUyMGNsYXNzcm9vbSUyMGxlYXJuaW5nJTIwcGxheWluZ3xlbnwwfHx8fDE3ODg1OTg3MzR8MA&ixlib=rb-4.1.0&q=85", "caption": "Playgroup discovery corner", "category": "Playgroup"},
+    {"url": "https://images.unsplash.com/photo-1777056491418-d4ff81a4ad92?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NzV8MHwxfHNlYXJjaHwyfHxwcmVzY2hvb2wlMjBjaGlsZHJlbiUyMGNsYXNzcm9vbSUyMGxlYXJuaW5nJTIwcGxheWluZ3xlbnwwfHx8fDE3ODg1OTg3MzR8MA&ixlib=rb-4.1.0&q=85", "caption": "Nursery activity table", "category": "Nursery"},
+    {"url": "https://images.unsplash.com/photo-1746010531981-3bd12f88e5ce?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwyfHxkYXljYXJlJTIwa2lkcyUyMHBsYXlncm91bmQlMjBhY3Rpdml0aWVzJTIwYXJ0fGVufDB8fHx8MTc4ODU5ODczNHww&ixlib=rb-4.1.0&q=85", "caption": "Outdoor playground & swings", "category": "Outdoor"},
+    {"url": "https://images.unsplash.com/photo-1763218812866-a237afef2cc0?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwzfHxkYXljYXJlJTIwa2lkcyUyMHBsYXlncm91bmQlMjBhY3Rpdml0aWVzJTIwYXJ0fGVufDB8fHx8MTc4ODU5ODczNHww&ixlib=rb-4.1.0&q=85", "caption": "Rainbow sensory path", "category": "Outdoor"},
+    {"url": "https://images.unsplash.com/photo-1707760457564-4a5bc08be1cc?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxkYXljYXJlJTIwa2lkcyUyMHBsYXlncm91bmQlMjBhY3Rpdml0aWVzJTIwYXJ0fGVufDB8fHx8MTc4ODU5ODczNHww&ixlib=rb-4.1.0&q=85", "caption": "Activity studio from above", "category": "Activity Studio"},
+]
+
+
+@api_router.get("/")
+async def root():
+    return {"status": "ok", "service": "Little Sprouts Preschool API"}
+
+
+@api_router.post("/auth/login")
+async def login(payload: LoginInput):
+    email = payload.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = create_token(email)
+    return {"token": token, "user": {"email": email, "name": user.get("name", "Admin"), "role": "admin"}}
+
+
+@api_router.get("/auth/me")
+async def me(admin=Depends(get_admin)):
+    return admin
+
+
+@api_router.get("/content")
+async def get_content():
+    doc = await db.site_content.find_one({"key": "main"}, {"_id": 0})
+    if not doc:
+        await db.site_content.insert_one(dict(DEFAULT_CONTENT))
+        doc = await db.site_content.find_one({"key": "main"}, {"_id": 0})
+    return doc
+
+
+@api_router.put("/content")
+async def update_content(payload: dict, admin=Depends(get_admin)):
+    payload.pop("key", None)
+    payload.pop("_id", None)
+    await db.site_content.update_one({"key": "main"}, {"$set": payload}, upsert=True)
+    return await db.site_content.find_one({"key": "main"}, {"_id": 0})
+
+
+@api_router.get("/gallery")
+async def get_gallery():
+    return await db.gallery.find({}, {"_id": 0}).to_list(200)
+
+
+@api_router.post("/gallery")
+async def add_gallery_item(payload: GalleryInput, admin=Depends(get_admin)):
+    item = {"id": str(uuid.uuid4()), **payload.model_dump()}
+    await db.gallery.insert_one(item)
+    item.pop("_id", None)
+    return item
+
+
+@api_router.delete("/gallery/{item_id}")
+async def delete_gallery_item(item_id: str, admin=Depends(get_admin)):
+    result = await db.gallery.delete_one({"id": item_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Image not found")
+    return {"deleted": True}
+
+
+@api_router.post("/enquiries")
+async def create_enquiry(payload: EnquiryInput):
+    enquiry = {
+        "id": str(uuid.uuid4()),
+        **payload.model_dump(),
+        "status": "New",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.enquiries.insert_one(enquiry)
+    return {"id": enquiry["id"], "message": "Enquiry received"}
+
+
+@api_router.get("/enquiries")
+async def list_enquiries(admin=Depends(get_admin)):
+    return await db.enquiries.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+@api_router.patch("/enquiries/{enquiry_id}")
+async def update_enquiry_status(enquiry_id: str, payload: StatusInput, admin=Depends(get_admin)):
+    result = await db.enquiries.update_one({"id": enquiry_id}, {"$set": {"status": payload.status}})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+    return {"updated": True}
+
+
+@api_router.delete("/enquiries/{enquiry_id}")
+async def delete_enquiry(enquiry_id: str, admin=Depends(get_admin)):
+    result = await db.enquiries.delete_one({"id": enquiry_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+    return {"deleted": True}
+
+
+@api_router.post("/admissions")
+async def create_admission(payload: AdmissionInput):
+    doc = {
+        "id": str(uuid.uuid4()),
+        **payload.model_dump(),
+        "status": "New",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.admissions.insert_one(doc)
+    asyncio.create_task(notify_owner_admission(doc))
+    asyncio.create_task(notify_owner_admission_whatsapp(doc))
+    asyncio.create_task(notify_owner_admission_meta(doc))
+    return {"id": doc["id"], "message": "Admission application received"}
+
+
+@api_router.get("/admissions")
+async def list_admissions(admin=Depends(get_admin)):
+    return await db.admissions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+@api_router.patch("/admissions/{admission_id}")
+async def update_admission_status(admission_id: str, payload: StatusInput, admin=Depends(get_admin)):
+    result = await db.admissions.update_one({"id": admission_id}, {"$set": {"status": payload.status}})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Application not found")
+    return {"updated": True}
+
+
+@api_router.delete("/admissions/{admission_id}")
+async def delete_admission(admission_id: str, admin=Depends(get_admin)):
+    result = await db.admissions.delete_one({"id": admission_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Application not found")
+    return {"deleted": True}
+
+
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.enquiries.create_index("created_at")
+    existing = await db.users.find_one({"email": ADMIN_EMAIL})
+    if existing is None:
+        await db.users.insert_one({
+            "email": ADMIN_EMAIL,
+            "password_hash": hash_password(ADMIN_PASSWORD),
+            "name": "School Admin",
+            "role": "admin",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        logger.info("Seeded admin account")
+    elif not verify_password(ADMIN_PASSWORD, existing["password_hash"]):
+        await db.users.update_one({"email": ADMIN_EMAIL}, {"$set": {"password_hash": hash_password(ADMIN_PASSWORD)}})
+        logger.info("Updated admin password from env")
+    if await db.site_content.count_documents({"key": "main"}) == 0:
+        await db.site_content.insert_one(dict(DEFAULT_CONTENT))
+        logger.info("Seeded site content")
+    if await db.gallery.count_documents({}) == 0:
+        await db.gallery.insert_many([{"id": str(uuid.uuid4()), **g} for g in SEED_GALLERY])
+        logger.info("Seeded gallery")
+
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()
