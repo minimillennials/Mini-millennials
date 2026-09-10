@@ -34,7 +34,14 @@ ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-from notifications import notify_owner_admission, notify_owner_admission_whatsapp, notify_owner_admission_meta
+from notifications import (
+    notify_owner_admission,
+    notify_owner_admission_whatsapp,
+    notify_owner_admission_meta,
+    notify_owner_enquiry,
+    notify_owner_enquiry_whatsapp,
+    notify_owner_enquiry_meta,
+)
 
 
 def hash_password(password: str) -> str:
@@ -251,6 +258,9 @@ async def create_enquiry(payload: EnquiryInput):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.enquiries.insert_one(enquiry)
+    asyncio.create_task(notify_owner_enquiry(enquiry))
+    asyncio.create_task(notify_owner_enquiry_whatsapp(enquiry))
+    asyncio.create_task(notify_owner_enquiry_meta(enquiry))
     return {"id": enquiry["id"], "message": "Enquiry received"}
 
 

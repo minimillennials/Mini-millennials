@@ -13,12 +13,27 @@ import httpx
 logger = logging.getLogger(__name__)
 
 EMAIL_BASE_URL = "https://integrations.emergentagent.com"
-EMAIL_KEY = os.environ["EMERGENT_EMAIL_KEY"]
-EMAIL_FROM_NAME = os.environ["EMAIL_FROM_NAME"]
+EMAIL_KEY = os.environ.get("EMERGENT_EMAIL_KEY")
+EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Mini Millennials")
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
-OWNER_EMAIL = os.environ["OWNER_EMAIL"]
+OWNER_EMAIL = os.environ.get("OWNER_EMAIL")
 
-OWNER_WHATSAPP_NUMBERS = ("919062513155", "919051525896")
+def _whatsapp_recipients() -> tuple[str, ...]:
+    raw_numbers = os.environ.get("OWNER_WHATSAPP_NUMBERS", "")
+    recipients = []
+    for index, raw_number in enumerate(raw_numbers.split(","), start=1):
+        value = raw_number.strip()
+        if not value:
+            continue
+        if not re.fullmatch(r"\+?[0-9][0-9().\s-]*", value):
+            logger.warning("Skipping malformed WhatsApp recipient at configuration position %d", index)
+            continue
+        digits = re.sub(r"\D", "", value)
+        if not 8 <= len(digits) <= 15:
+            logger.warning("Skipping WhatsApp recipient with invalid length at configuration position %d", index)
+            continue
+        recipients.append(digits)
+    return tuple(dict.fromkeys(recipients))
 
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
 _CRED_ASK = ("reply with your password", "reply with the code", "send your password", "cvv",
@@ -119,6 +134,9 @@ def _assert_safe_email(subject: str, html: str) -> None:
 # ---------- Email sending ----------
 
 async def send_email(*, to: str, subject: str, html: str, reply_to: Optional[str] = None) -> Optional[str]:
+    if not EMAIL_KEY or not to:
+        logger.warning("Email notification skipped because email configuration is incomplete")
+        return None
     _assert_safe_email(subject, html)
     payload: dict[str, Any] = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
     if reply_to or EMAIL_REPLY_TO:
@@ -162,10 +180,16 @@ def _admission_email_html(d: dict[str, Any]) -> str:
 
 
 async def notify_owner_admission(doc: dict[str, Any]) -> None:
-    subject = f"New Admission Application — {doc.get('child_name', 'A child')} ({doc.get('class_applying', '')})"
-    email_id = await send_email(to=OWNER_EMAIL, subject=subject, html=_admission_email_html(doc))
-    if email_id:
-        logger.info(f"Admission alert emailed to owner: {email_id}")
+    try:
+        if not OWNER_EMAIL:
+            logger.warning("Admission email notification skipped because OWNER_EMAIL is not configured")
+            return
+        subject = f"New Admission Application — {doc.get('child_name', 'A child')} ({doc.get('class_applying', '')})"
+        email_id = await send_email(to=OWNER_EMAIL, subject=subject, html=_admission_email_html(doc))
+        if email_id:
+            logger.info(f"Admission alert emailed to owner: {email_id}")
+    except Exception as e:
+        logger.error(f"Admission email notification failed: {e}")
 
 
 # ---------- WhatsApp via Twilio ----------
@@ -183,6 +207,22 @@ def _admission_whatsapp_text(doc: dict[str, Any]) -> str:
     )
 
 
+def _enquiry_whatsapp_text(doc: dict[str, Any]) -> str:
+    return (
+        "New Enquiry — MINI MILLENNIALS\n"
+        f"Parent: {doc.get('parent_name') or '-'}\n"
+        f"Child: {doc.get('child_name') or '-'}\n"
+        f"Age: {doc.get('child_age') or '-'}\n"
+        f"Phone: {doc.get('phone') or '-'}\n"
+        f"Email: {doc.get('email') or '-'}\n"
+        f"Program: {doc.get('program') or '-'}\n"
+        f"Preferred Timing: {doc.get('preferred_timing') or '-'}\n"
+        f"Visit Date: {doc.get('visit_date') or '-'}\n"
+        f"Message: {doc.get('message') or '-'}\n"
+        "Please contact the parent."
+    )
+
+
 def _twilio_client(sid: str, token: str) -> Any:
     from twilio.rest import Client
 
@@ -196,28 +236,41 @@ async def notify_owner_admission_whatsapp(doc: dict[str, Any]) -> None:
     sid = os.environ.get("TWILIO_ACCOUNT_SID")
     token = os.environ.get("TWILIO_AUTH_TOKEN")
     from_no = os.environ.get("TWILIO_WHATSAPP_FROM")
-    if not (sid and token and from_no):
+    recipients = _whatsapp_recipients()
+    if not (sid and token and from_no and recipients):
         return
     try:
         client = _twilio_client(sid, token)
         sender = from_no if from_no.startswith("whatsapp:") else f"whatsapp:{from_no}"
         body = _admission_whatsapp_text(doc)
-        for num in OWNER_WHATSAPP_NUMBERS:
+        for num in recipients:
             await asyncio.to_thread(client.messages.create, from_=sender, to=f"whatsapp:+{num}", body=body)
         logger.info("WhatsApp admission alerts sent to owner numbers")
     except Exception as e:
         logger.error(f"WhatsApp alert failed: {e}")
 
 
+async def notify_owner_enquiry_whatsapp(doc: dict[str, Any]) -> None:
+    sid = os.environ.get("TWILIO_ACCOUNT_SID")
+    token = os.environ.get("TWILIO_AUTH_TOKEN")
+    from_no = os.environ.get("TWILIO_WHATSAPP_FROM")
+    recipients = _whatsapp_recipients()
+    if not (sid and token and from_no and recipients):
+        return
+    try:
+        client = _twilio_client(sid, token)
+        sender = from_no if from_no.startswith("whatsapp:") else f"whatsapp:{from_no}"
+        body = _enquiry_whatsapp_text(doc)
+        for num in recipients:
+            await asyncio.to_thread(client.messages.create, from_=sender, to=f"whatsapp:+{num}", body=body)
+        logger.info("WhatsApp enquiry alerts sent")
+    except Exception as e:
+        logger.error(f"WhatsApp enquiry alert failed: {e}")
+
+
 # ---------- WhatsApp via Meta Cloud API ----------
 
-def _meta_template_payload(to: str, template_name: str, doc: dict[str, Any]) -> dict[str, Any]:
-    params = [
-        {"type": "text", "text": f"{doc.get('child_name')} ({doc.get('gender') or '-'}, DOB: {doc.get('dob') or '-'})"},
-        {"type": "text", "text": doc.get("class_applying") or "-"},
-        {"type": "text", "text": f"{doc.get('parent_name')} ({doc.get('relation') or '-'})"},
-        {"type": "text", "text": f"{doc.get('phone')} | WA: {doc.get('whatsapp') or '-'} | {doc.get('email')}"},
-    ]
+def _meta_template_payload(to: str, template_name: str, params: list[str]) -> dict[str, Any]:
     return {
         "messaging_product": "whatsapp",
         "recipient_type": "individual",
@@ -226,7 +279,7 @@ def _meta_template_payload(to: str, template_name: str, doc: dict[str, Any]) -> 
         "template": {
             "name": template_name,
             "language": {"code": "en"},
-            "components": [{"type": "body", "parameters": params}],
+            "components": [{"type": "body", "parameters": [{"type": "text", "text": value} for value in params]}],
         },
     }
 
@@ -252,5 +305,66 @@ async def notify_owner_admission_meta(doc: dict[str, Any]) -> None:
     template_name = os.environ.get("WHATSAPP_TEMPLATE_NAME", "new_admission_alert")
     version = os.environ.get("WHATSAPP_API_VERSION", "v23.0")
     url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
-    for num in OWNER_WHATSAPP_NUMBERS:
-        await _meta_send(url, token, _meta_template_payload(num, template_name, doc))
+    params = [
+        f"{doc.get('child_name')} ({doc.get('gender') or '-'}, DOB: {doc.get('dob') or '-'})",
+        doc.get("class_applying") or "-",
+        f"{doc.get('parent_name')} ({doc.get('relation') or '-'})",
+        f"{doc.get('phone')} | WA: {doc.get('whatsapp') or '-'} | {doc.get('email')}",
+    ]
+    for num in _whatsapp_recipients():
+        await _meta_send(url, token, _meta_template_payload(num, template_name, params))
+
+
+async def notify_owner_enquiry_meta(doc: dict[str, Any]) -> None:
+    token = os.environ.get("WHATSAPP_ACCESS_TOKEN")
+    phone_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID")
+    recipients = _whatsapp_recipients()
+    if not (token and phone_id and recipients):
+        return
+    template_name = os.environ.get("WHATSAPP_ENQUIRY_TEMPLATE_NAME", "new_enquiry_alert")
+    version = os.environ.get("WHATSAPP_API_VERSION", "v23.0")
+    url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
+    params = [
+        doc.get("parent_name") or "-",
+        doc.get("child_name") or "-",
+        f"{doc.get('phone') or '-'} | {doc.get('email') or '-'}",
+        doc.get("message") or "-",
+    ]
+    for num in recipients:
+        await _meta_send(url, token, _meta_template_payload(num, template_name, params))
+
+
+def _enquiry_email_html(d: dict[str, Any]) -> str:
+    def row(label: str, value: Any) -> str:
+        return (
+            f'<tr><td style="padding:8px 12px;font-weight:bold;color:#0369A1;border-bottom:1px solid #eee">{escape(label)}</td>'
+            f'<td style="padding:8px 12px;border-bottom:1px solid #eee">{escape(str(value or "—"))}</td></tr>'
+        )
+
+    fields = (
+        ("Parent's Name", "parent_name"), ("Child's Name", "child_name"), ("Child's Age", "child_age"),
+        ("Phone", "phone"), ("Email", "email"), ("Program", "program"),
+        ("Preferred Timing", "preferred_timing"), ("Visit Date", "visit_date"), ("Message", "message"),
+    )
+    rows = "".join(row(label, d.get(key)) for label, key in fields)
+    return (
+        '<table role="presentation" width="100%" style="background:#F4F9FF;padding:24px">'
+        '<tr><td><table role="presentation" width="100%" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;padding:24px;font-family:Arial,sans-serif;color:#0f172a">'
+        '<tr><td><h2 style="margin:0 0 4px;color:#0369A1">New Enquiry — Mini Millennials</h2>'
+        '<p style="margin:0 0 16px;color:#64748b;font-size:13px">Submitted on the Mini Millennials website</p>'
+        f'<table role="presentation" width="100%" style="border-collapse:collapse;font-size:14px">{rows}</table>'
+        '</td></tr></table></td></tr></table>'
+    )
+
+
+async def notify_owner_enquiry(doc: dict[str, Any]) -> None:
+    if not OWNER_EMAIL:
+        logger.warning("Enquiry email notification skipped because OWNER_EMAIL is not configured")
+        return
+    try:
+        subject = f"New Enquiry — {doc.get('child_name', 'A child')}"
+        email_id = await send_email(to=OWNER_EMAIL, subject=subject, html=_enquiry_email_html(doc))
+        if email_id:
+            logger.info("Enquiry alert emailed to owner")
+    except Exception as e:
+        logger.error(f"Enquiry email notification failed: {e}")

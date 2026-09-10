@@ -1,19 +1,85 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Phone, Mail, MapPin, Clock, ChevronDown, Search, Star, LifeBuoy, Share2 } from "lucide-react";
+import { Phone, Mail, MapPin, Clock, ChevronDown, Search, Star, LifeBuoy, Share2, Send, CheckCircle2 } from "lucide-react";
+import { toast } from "sonner";
 import { useSite } from "@/context/SiteContext";
+import { api } from "@/lib/api";
 import Reveal from "@/components/site/Reveal";
 import SocialLinks, { useSocials } from "@/components/site/SocialLinks";
+
+const INITIAL_ENQUIRY = {
+  parent_name: "",
+  child_name: "",
+  child_age: "",
+  phone: "",
+  email: "",
+  program: "",
+  preferred_timing: "",
+  visit_date: "",
+  message: "",
+};
+
+const inputCls =
+  "w-full rounded-xl border border-slate-200 bg-cream/60 px-4 py-3 text-sm text-navy placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sprout focus:border-sprout transition-all duration-300";
 
 export default function Contact() {
   const { content } = useSite();
   const [openFaq, setOpenFaq] = useState(0);
+  const [enquiry, setEnquiry] = useState(INITIAL_ENQUIRY);
+  const [sending, setSending] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const c = content.contact || {};
   const keywords = (content.seo?.keywords || "").split(",").map((k) => k.trim()).filter(Boolean);
 
   const gmailLink = `https://mail.google.com/mail/?view=cm&fs=1&to=${c.email}`;
   const phones = [c.phone, c.phone2].filter(Boolean);
   const socials = useSocials();
+  const updateEnquiry = (key) => (event) => {
+    setEnquiry((current) => ({ ...current, [key]: event.target.value }));
+  };
+
+  const submitEnquiry = async (event) => {
+    event.preventDefault();
+    const payload = {
+      ...enquiry,
+      parent_name: enquiry.parent_name.trim(),
+      child_name: enquiry.child_name.trim(),
+      child_age: enquiry.child_age.trim(),
+      phone: enquiry.phone.trim(),
+      email: enquiry.email.trim(),
+      program: enquiry.program.trim(),
+      preferred_timing: enquiry.preferred_timing.trim(),
+      visit_date: enquiry.visit_date.trim(),
+      message: enquiry.message.trim(),
+    };
+
+    const requiredFields = [payload.parent_name, payload.child_name, payload.child_age, payload.phone, payload.email];
+    if (requiredFields.some((value) => !value)) {
+      toast.error("Please complete all required fields.");
+      return;
+    }
+    if (!/^\S+@\S+\.\S+$/.test(payload.email)) {
+      toast.error("Please enter a valid email address.");
+      return;
+    }
+    if (!/^\+?[\d\s().-]{7,20}$/.test(payload.phone)) {
+      toast.error("Please enter a valid phone number.");
+      return;
+    }
+
+    setSending(true);
+    try {
+      await api.post("/enquiries", payload);
+      setEnquiry(INITIAL_ENQUIRY);
+      setSubmitted(true);
+      toast.success("Your enquiry has been received!");
+    } catch (error) {
+      toast.error("We could not send your enquiry. Please try again or call us directly.");
+    } finally {
+      setSending(false);
+    }
+  };
+
   const cards = [
     { icon: Phone, label: "Call or WhatsApp", type: "phones", testid: "contact-card-phone" },
     { icon: Mail, label: "Email Us (opens Gmail)", value: c.email, href: gmailLink, external: true, testid: "contact-card-email" },
@@ -76,6 +142,58 @@ export default function Contact() {
           </div>
 
           <div className="flex flex-col gap-6">
+            {submitted ? (
+              <div className="bg-navy-dark rounded-3xl p-8 text-center" data-testid="enquiry-success">
+                <span className="w-14 h-14 rounded-full bg-sprout flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-7 h-7 text-navy-dark" />
+                </span>
+                <h3 className="mt-5 font-display font-semibold text-2xl text-white">Enquiry received!</h3>
+                <p className="mt-3 text-sm leading-relaxed text-white/70">Thank you for reaching out. Our office will get back to you during school hours.</p>
+                <button
+                  type="button"
+                  onClick={() => setSubmitted(false)}
+                  className="mt-6 rounded-full bg-sprout px-5 py-2.5 text-sm font-bold text-navy-dark hover:bg-white transition-colors"
+                  data-testid="enquiry-send-another"
+                >
+                  Send another enquiry
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={submitEnquiry} className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8" data-testid="enquiry-form">
+                <div className="flex items-center gap-3 mb-5">
+                  <span className="w-10 h-10 rounded-xl bg-sprout flex items-center justify-center"><Send className="w-5 h-5 text-navy-dark" /></span>
+                  <div>
+                    <h3 className="font-display font-semibold text-xl text-navy">Send an enquiry</h3>
+                    <p className="text-xs text-slate-500">We will get back to you during office hours.</p>
+                  </div>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <input required value={enquiry.parent_name} onChange={updateEnquiry("parent_name")} placeholder="Parent's name *" className={inputCls} data-testid="enquiry-parent-name" />
+                  <input required value={enquiry.child_name} onChange={updateEnquiry("child_name")} placeholder="Child's name *" className={inputCls} data-testid="enquiry-child-name" />
+                  <input required value={enquiry.child_age} onChange={updateEnquiry("child_age")} placeholder="Child's age *" className={inputCls} data-testid="enquiry-child-age" />
+                  <input required type="tel" value={enquiry.phone} onChange={updateEnquiry("phone")} placeholder="Phone number *" className={inputCls} data-testid="enquiry-phone" />
+                  <input required type="email" value={enquiry.email} onChange={updateEnquiry("email")} placeholder="Email address *" className={`${inputCls} sm:col-span-2`} data-testid="enquiry-email" />
+                  <input value={enquiry.program} onChange={updateEnquiry("program")} placeholder="Program interested in" className={inputCls} data-testid="enquiry-program" />
+                  <input value={enquiry.preferred_timing} onChange={updateEnquiry("preferred_timing")} placeholder="Preferred timing" className={inputCls} data-testid="enquiry-preferred-timing" />
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-500 mb-1.5 uppercase tracking-wider">Preferred visit date</label>
+                    <input type="date" value={enquiry.visit_date} onChange={updateEnquiry("visit_date")} className={inputCls} data-testid="enquiry-visit-date" />
+                  </div>
+                  <textarea rows={3} value={enquiry.message} onChange={updateEnquiry("message")} placeholder="Your question or message" maxLength={1000} className={`${inputCls} sm:col-span-2 resize-none`} data-testid="enquiry-message" />
+                </div>
+                <motion.button
+                  whileTap={{ scale: 0.97 }}
+                  type="submit"
+                  disabled={sending}
+                  className="mt-6 w-full flex items-center justify-center gap-2.5 bg-navy-dark text-white font-bold py-3.5 rounded-full hover:bg-sprout hover:text-navy-dark transition-colors duration-300 disabled:opacity-60"
+                  data-testid="enquiry-submit"
+                >
+                  <Send className="w-4 h-4" />
+                  {sending ? "Sending..." : "Send enquiry"}
+                </motion.button>
+              </form>
+            )}
+
             <div className="grid sm:grid-cols-2 gap-4" data-testid="contact-cards">
               {cards.map((card) => {
                 if (card.type === "socials") {
