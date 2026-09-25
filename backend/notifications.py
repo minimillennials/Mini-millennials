@@ -12,11 +12,21 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-EMAIL_BASE_URL = "https://integrations.emergentagent.com"
-EMAIL_KEY = os.environ.get("EMERGENT_EMAIL_KEY")
+RESEND_API_URL = "https://api.resend.com/emails"
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY")
 EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "Mini Millennials")
+EMAIL_FROM_ADDRESS = os.environ.get("EMAIL_FROM_ADDRESS")
 EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
 OWNER_EMAIL = os.environ.get("OWNER_EMAIL")
+
+
+def _result(status: str, provider: str, reason: Optional[str] = None, provider_id: Optional[str] = None) -> dict[str, Any]:
+    result: dict[str, Any] = {"status": status, "provider": provider}
+    if reason:
+        result["reason"] = reason
+    if provider_id:
+        result["provider_id"] = provider_id
+    return result
 
 def _whatsapp_recipients() -> tuple[str, ...]:
     raw_numbers = os.environ.get("OWNER_WHATSAPP_NUMBERS", "")
@@ -133,26 +143,35 @@ def _assert_safe_email(subject: str, html: str) -> None:
 
 # ---------- Email sending ----------
 
-async def send_email(*, to: str, subject: str, html: str, reply_to: Optional[str] = None) -> Optional[str]:
-    if not EMAIL_KEY or not to:
+async def send_email(*, to: str, subject: str, html: str, reply_to: Optional[str] = None) -> dict[str, Any]:
+    if not RESEND_API_KEY or not EMAIL_FROM_ADDRESS or not to:
         logger.warning("Email notification skipped because email configuration is incomplete")
-        return None
-    _assert_safe_email(subject, html)
-    payload: dict[str, Any] = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
-    if reply_to or EMAIL_REPLY_TO:
-        payload["contact_email"] = reply_to or EMAIL_REPLY_TO
+        return _result("skipped", "resend", "incomplete_configuration")
     try:
+        _assert_safe_email(subject, html)
+        payload: dict[str, Any] = {
+            "from": f"{EMAIL_FROM_NAME} <{EMAIL_FROM_ADDRESS}>",
+            "to": [to],
+            "subject": subject,
+            "html": html,
+        }
+        if reply_to or EMAIL_REPLY_TO:
+            payload["reply_to"] = reply_to or EMAIL_REPLY_TO
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(
-                f"{EMAIL_BASE_URL}/api/v1/email/send",
-                headers={"X-Email-Key": EMAIL_KEY},
+                RESEND_API_URL,
+                headers={"Authorization": f"Bearer {RESEND_API_KEY}"},
                 json=payload,
             )
         resp.raise_for_status()
-        return resp.json().get("id")
+        provider_id = resp.json().get("id")
+        if not isinstance(provider_id, str) or not provider_id:
+            logger.error("Resend returned a malformed response")
+            return _result("failed", "resend", "malformed_response")
+        return _result("success", "resend", provider_id=provider_id)
     except Exception as e:
-        logger.error(f"Email send error: {e}")
-        return None
+        logger.error("Resend email notification failed: %s", type(e).__name__)
+        return _result("failed", "resend", type(e).__name__)
 
 
 def _admission_email_html(d: dict[str, Any]) -> str:
@@ -179,17 +198,16 @@ def _admission_email_html(d: dict[str, Any]) -> str:
     )
 
 
-async def notify_owner_admission(doc: dict[str, Any]) -> None:
+async def _notify_owner_admission_email(doc: dict[str, Any]) -> dict[str, Any]:
     try:
         if not OWNER_EMAIL:
             logger.warning("Admission email notification skipped because OWNER_EMAIL is not configured")
-            return
+            return _result("skipped", "resend", "missing_owner_email")
         subject = f"New Admission Application — {doc.get('child_name', 'A child')} ({doc.get('class_applying', '')})"
-        email_id = await send_email(to=OWNER_EMAIL, subject=subject, html=_admission_email_html(doc))
-        if email_id:
-            logger.info(f"Admission alert emailed to owner: {email_id}")
+        return await send_email(to=OWNER_EMAIL, subject=subject, html=_admission_email_html(doc))
     except Exception as e:
-        logger.error(f"Admission email notification failed: {e}")
+        logger.error("Admission email notification failed: %s", type(e).__name__)
+        return _result("failed", "resend", type(e).__name__)
 
 
 # ---------- WhatsApp via Twilio ----------
@@ -284,25 +302,33 @@ def _meta_template_payload(to: str, template_name: str, params: list[str]) -> di
     }
 
 
-async def _meta_send(url: str, token: str, payload: dict[str, Any]) -> None:
+async def _meta_send(url: str, token: str, payload: dict[str, Any]) -> dict[str, Any]:
     to = payload["to"]
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             resp = await client.post(url, headers={"Authorization": f"Bearer {token}"}, json=payload)
         if resp.is_error:
-            logger.error(f"Meta WhatsApp alert failed for {to}: {resp.status_code} {resp.text}")
+            logger.error("Meta WhatsApp alert failed: HTTP %s", resp.status_code)
+            return _result("failed", "meta", f"http_{resp.status_code}")
         else:
-            logger.info(f"Meta WhatsApp alert sent to {to}")
+            logger.info("Meta WhatsApp alert sent")
+            return _result("success", "meta")
     except Exception as e:
-        logger.error(f"Meta WhatsApp alert error for {to}: {e}")
+        logger.error("Meta WhatsApp alert error: %s", type(e).__name__)
+        return _result("failed", "meta", type(e).__name__)
 
 
-async def notify_owner_admission_meta(doc: dict[str, Any]) -> None:
+async def notify_owner_admission_meta(doc: dict[str, Any]) -> dict[str, Any]:
     token = os.environ.get("WHATSAPP_ACCESS_TOKEN")
     phone_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID")
-    if not (token and phone_id):
-        return
-    template_name = os.environ.get("WHATSAPP_TEMPLATE_NAME", "new_admission_alert")
+    template_name = os.environ.get("WHATSAPP_TEMPLATE_NAME")
+    recipients = _whatsapp_recipients()
+    if not token or not phone_id or not recipients:
+        logger.warning("Admission Meta notification skipped because configuration is incomplete")
+        return _result("skipped", "meta", "incomplete_configuration")
+    if not template_name:
+        logger.warning("Admission Meta notification skipped because WHATSAPP_TEMPLATE_NAME is not configured")
+        return _result("skipped", "meta", "missing_template")
     version = os.environ.get("WHATSAPP_API_VERSION", "v23.0")
     url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
     params = [
@@ -311,17 +337,24 @@ async def notify_owner_admission_meta(doc: dict[str, Any]) -> None:
         f"{doc.get('parent_name')} ({doc.get('relation') or '-'})",
         f"{doc.get('phone')} | WA: {doc.get('whatsapp') or '-'} | {doc.get('email')}",
     ]
-    for num in _whatsapp_recipients():
+    results = [
         await _meta_send(url, token, _meta_template_payload(num, template_name, params))
+        for num in recipients
+    ]
+    return _result("success" if all(item["status"] == "success" for item in results) else "failed", "meta")
 
 
-async def notify_owner_enquiry_meta(doc: dict[str, Any]) -> None:
+async def notify_owner_enquiry_meta(doc: dict[str, Any]) -> dict[str, Any]:
     token = os.environ.get("WHATSAPP_ACCESS_TOKEN")
     phone_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID")
     recipients = _whatsapp_recipients()
-    if not (token and phone_id and recipients):
-        return
-    template_name = os.environ.get("WHATSAPP_ENQUIRY_TEMPLATE_NAME", "new_enquiry_alert")
+    template_name = os.environ.get("WHATSAPP_ENQUIRY_TEMPLATE_NAME")
+    if not token or not phone_id or not recipients:
+        logger.warning("Enquiry Meta notification skipped because configuration is incomplete")
+        return _result("skipped", "meta", "incomplete_configuration")
+    if not template_name:
+        logger.warning("Enquiry Meta notification skipped because WHATSAPP_ENQUIRY_TEMPLATE_NAME is not configured")
+        return _result("skipped", "meta", "missing_template")
     version = os.environ.get("WHATSAPP_API_VERSION", "v23.0")
     url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
     params = [
@@ -330,8 +363,11 @@ async def notify_owner_enquiry_meta(doc: dict[str, Any]) -> None:
         f"{doc.get('phone') or '-'} | {doc.get('email') or '-'}",
         doc.get("message") or "-",
     ]
-    for num in recipients:
+    results = [
         await _meta_send(url, token, _meta_template_payload(num, template_name, params))
+        for num in recipients
+    ]
+    return _result("success" if all(item["status"] == "success" for item in results) else "failed", "meta")
 
 
 def _enquiry_email_html(d: dict[str, Any]) -> str:
@@ -357,14 +393,37 @@ def _enquiry_email_html(d: dict[str, Any]) -> str:
     )
 
 
-async def notify_owner_enquiry(doc: dict[str, Any]) -> None:
+async def _notify_owner_enquiry_email(doc: dict[str, Any]) -> dict[str, Any]:
     if not OWNER_EMAIL:
         logger.warning("Enquiry email notification skipped because OWNER_EMAIL is not configured")
-        return
+        return _result("skipped", "resend", "missing_owner_email")
     try:
         subject = f"New Enquiry — {doc.get('child_name', 'A child')}"
-        email_id = await send_email(to=OWNER_EMAIL, subject=subject, html=_enquiry_email_html(doc))
-        if email_id:
-            logger.info("Enquiry alert emailed to owner")
+        return await send_email(to=OWNER_EMAIL, subject=subject, html=_enquiry_email_html(doc))
     except Exception as e:
-        logger.error(f"Enquiry email notification failed: {e}")
+        logger.error("Enquiry email notification failed: %s", type(e).__name__)
+        return _result("failed", "resend", type(e).__name__)
+
+
+async def notify_owner_admission(doc: dict[str, Any]) -> dict[str, Any]:
+    try:
+        email_result, whatsapp_result = await asyncio.gather(
+            _notify_owner_admission_email(doc),
+            notify_owner_admission_meta(doc),
+        )
+        return {"email": email_result, "whatsapp": whatsapp_result}
+    except Exception as e:
+        logger.error("Admission notification dispatch failed: %s", type(e).__name__)
+        return {"status": "failed", "reason": type(e).__name__}
+
+
+async def notify_owner_enquiry(doc: dict[str, Any]) -> dict[str, Any]:
+    try:
+        email_result, whatsapp_result = await asyncio.gather(
+            _notify_owner_enquiry_email(doc),
+            notify_owner_enquiry_meta(doc),
+        )
+        return {"email": email_result, "whatsapp": whatsapp_result}
+    except Exception as e:
+        logger.error("Enquiry notification dispatch failed: %s", type(e).__name__)
+        return {"status": "failed", "reason": type(e).__name__}

@@ -36,11 +36,7 @@ logger = logging.getLogger(__name__)
 
 from notifications import (
     notify_owner_admission,
-    notify_owner_admission_whatsapp,
-    notify_owner_admission_meta,
     notify_owner_enquiry,
-    notify_owner_enquiry_whatsapp,
-    notify_owner_enquiry_meta,
 )
 
 
@@ -259,8 +255,6 @@ async def create_enquiry(payload: EnquiryInput):
     }
     await db.enquiries.insert_one(enquiry)
     asyncio.create_task(notify_owner_enquiry(enquiry))
-    asyncio.create_task(notify_owner_enquiry_whatsapp(enquiry))
-    asyncio.create_task(notify_owner_enquiry_meta(enquiry))
     return {"id": enquiry["id"], "message": "Enquiry received"}
 
 
@@ -295,8 +289,6 @@ async def create_admission(payload: AdmissionInput):
     }
     await db.admissions.insert_one(doc)
     asyncio.create_task(notify_owner_admission(doc))
-    asyncio.create_task(notify_owner_admission_whatsapp(doc))
-    asyncio.create_task(notify_owner_admission_meta(doc))
     return {"id": doc["id"], "message": "Admission application received"}
 
 
