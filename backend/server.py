@@ -8,8 +8,9 @@ import os
 import uuid
 import asyncio
 import logging
-from datetime import datetime, timezone, timedelta
-from typing import Optional
+import re
+from datetime import date, datetime, timezone, timedelta
+from typing import Any, Optional
 
 import bcrypt
 import jwt
@@ -17,7 +18,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
@@ -63,15 +64,129 @@ async def get_admin(creds: HTTPAuthorizationCredentials = Depends(security)):
         payload = jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
-    user = await db.users.find_one({"email": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    subject = payload.get("sub")
+    if not isinstance(subject, str) or not subject.strip() or payload.get("role") != "admin":
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = await db.users.find_one({"email": subject.strip().lower()}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
     return user
 
 
 class LoginInput(BaseModel):
     email: str
     password: str
+
+
+_EMAIL_PATTERN = re.compile(
+    r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$"
+)
+def _required_text(value: Any, field_name: str, max_length: int) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} is required")
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} must be {max_length} characters or fewer")
+    return cleaned
+
+
+def _optional_text(value: Any, field_name: str, max_length: int) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} must be {max_length} characters or fewer")
+    return cleaned
+
+
+def _validated_email(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = _required_text(value, "Email", 254)
+    local_part = cleaned.partition("@")[0]
+    if len(local_part) > 64 or not _EMAIL_PATTERN.fullmatch(cleaned):
+        raise ValueError("Enter a valid email address")
+    return cleaned
+
+
+def _validated_phone(value: Any, field_name: str, optional: bool = False) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if optional and not cleaned:
+        return ""
+    if not cleaned:
+        raise ValueError(f"{field_name} is required")
+    if len(cleaned) > 20:
+        raise ValueError(f"Enter a valid {field_name.lower()}")
+    has_leading_plus = cleaned.startswith("+")
+    number = cleaned[1:] if has_leading_plus else cleaned
+    if not number or (has_leading_plus and not ("0" <= number[0] <= "9")):
+        raise ValueError(f"Enter a valid {field_name.lower()}")
+
+    digit_count = 0
+    in_parentheses = False
+    parentheses_used = False
+    group_has_digit = False
+    separators = " .-"
+
+    for index, character in enumerate(number):
+        previous = number[index - 1] if index else None
+        following = number[index + 1] if index + 1 < len(number) else None
+        is_digit = "0" <= character <= "9"
+
+        if is_digit:
+            digit_count += 1
+            if in_parentheses:
+                group_has_digit = True
+        elif character == "(":
+            previous_is_digit = previous is not None and "0" <= previous <= "9"
+            if parentheses_used or in_parentheses or not (previous is None or previous_is_digit or previous in separators):
+                raise ValueError(f"Enter a valid {field_name.lower()}")
+            if not (following and "0" <= following <= "9"):
+                raise ValueError(f"Enter a valid {field_name.lower()}")
+            in_parentheses = True
+            parentheses_used = True
+            group_has_digit = False
+        elif character == ")":
+            if not in_parentheses or not group_has_digit or not (previous and "0" <= previous <= "9"):
+                raise ValueError(f"Enter a valid {field_name.lower()}")
+            in_parentheses = False
+        elif character in separators:
+            if in_parentheses or not (previous and ("0" <= previous <= "9" or previous == ")")):
+                raise ValueError(f"Enter a valid {field_name.lower()}")
+            if not (following and ("0" <= following <= "9" or following == "(")):
+                raise ValueError(f"Enter a valid {field_name.lower()}")
+        else:
+            raise ValueError(f"Enter a valid {field_name.lower()}")
+
+    if in_parentheses or not 7 <= digit_count <= 15:
+        raise ValueError(f"Enter a valid {field_name.lower()}")
+    return cleaned
+
+
+def _validated_iso_date(value: Any, field_name: str, optional: bool = False) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if optional and not cleaned:
+        return ""
+    if not cleaned:
+        raise ValueError(f"{field_name} is required")
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a valid YYYY-MM-DD date") from exc
+    if parsed.isoformat() != cleaned:
+        raise ValueError(f"{field_name} must use YYYY-MM-DD format")
+    return cleaned
 
 
 class EnquiryInput(BaseModel):
@@ -84,6 +199,46 @@ class EnquiryInput(BaseModel):
     preferred_timing: str = ""
     visit_date: str = ""
     message: str = ""
+
+    @field_validator("parent_name", "child_name", mode="before")
+    @classmethod
+    def validate_names(cls, value: str) -> str:
+        return _required_text(value, "Name", 100)
+
+    @field_validator("child_age", mode="before")
+    @classmethod
+    def validate_child_age(cls, value: str) -> str:
+        return _required_text(value, "Child age", 40)
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        return _validated_phone(value, "Phone number")
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _validated_email(value)
+
+    @field_validator("program", mode="before")
+    @classmethod
+    def validate_program(cls, value: str) -> str:
+        return _optional_text(value, "Program", 100)
+
+    @field_validator("preferred_timing", mode="before")
+    @classmethod
+    def validate_preferred_timing(cls, value: str) -> str:
+        return _optional_text(value, "Preferred timing", 100)
+
+    @field_validator("visit_date", mode="before")
+    @classmethod
+    def validate_visit_date(cls, value: str) -> str:
+        return _validated_iso_date(value, "Visit date", optional=True)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        return _optional_text(value, "Message", 2000)
 
 
 class GalleryInput(BaseModel):
@@ -98,16 +253,69 @@ class StatusInput(BaseModel):
 
 class AdmissionInput(BaseModel):
     child_name: str
-    dob: str = ""
-    gender: str = ""
+    dob: str
+    gender: str
     class_applying: str
     parent_name: str
-    relation: str = ""
+    relation: str
     phone: str
     whatsapp: str = ""
     email: str
     address: str = ""
     message: str = ""
+
+    @field_validator("child_name", "parent_name", mode="before")
+    @classmethod
+    def validate_names(cls, value: str) -> str:
+        return _required_text(value, "Name", 100)
+
+    @field_validator("dob", mode="before")
+    @classmethod
+    def validate_date_of_birth(cls, value: str) -> str:
+        cleaned = _validated_iso_date(value, "Date of birth")
+        if date.fromisoformat(cleaned) > datetime.now(timezone.utc).date():
+            raise ValueError("Date of birth cannot be in the future")
+        return cleaned
+
+    @field_validator("gender", mode="before")
+    @classmethod
+    def validate_gender(cls, value: str) -> str:
+        return _required_text(value, "Gender", 30)
+
+    @field_validator("class_applying", mode="before")
+    @classmethod
+    def validate_class_applying(cls, value: str) -> str:
+        return _required_text(value, "Class applying for", 100)
+
+    @field_validator("relation", mode="before")
+    @classmethod
+    def validate_relation(cls, value: str) -> str:
+        return _required_text(value, "Relation", 40)
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        return _validated_phone(value, "Phone number")
+
+    @field_validator("whatsapp", mode="before")
+    @classmethod
+    def validate_whatsapp(cls, value: str) -> str:
+        return _validated_phone(value, "WhatsApp number", optional=True)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        return _validated_email(value)
+
+    @field_validator("address", mode="before")
+    @classmethod
+    def validate_address(cls, value: str) -> str:
+        return _optional_text(value, "Address", 500)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        return _optional_text(value, "Message", 2000)
 
 
 DEFAULT_CONTENT = {
@@ -196,7 +404,13 @@ async def root():
 async def login(payload: LoginInput):
     email = payload.email.lower().strip()
     user = await db.users.find_one({"email": email})
-    if not user or not verify_password(payload.password, user["password_hash"]):
+    password_valid = False
+    if user:
+        try:
+            password_valid = verify_password(payload.password, user.get("password_hash", ""))
+        except (TypeError, ValueError):
+            password_valid = False
+    if not user or not password_valid or user.get("role") != "admin":
         raise HTTPException(status_code=401, detail="Invalid email or password")
     token = create_token(email)
     return {"token": token, "user": {"email": email, "name": user.get("name", "Admin"), "role": "admin"}}
