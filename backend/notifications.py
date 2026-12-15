@@ -28,6 +28,19 @@ def _result(status: str, provider: str, reason: Optional[str] = None, provider_i
         result["provider_id"] = provider_id
     return result
 
+
+def _brief(value: Any, limit: int) -> str:
+    """Collapse whitespace/newlines and truncate, for notification text."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def _wa_param(value: Any, limit: int = 200) -> str:
+    """WhatsApp template parameters must be non-empty, single-line text."""
+    return _brief(value, limit) or "-"
+
 def _whatsapp_recipients() -> tuple[str, ...]:
     raw_numbers = os.environ.get("OWNER_WHATSAPP_NUMBERS", "")
     recipients = []
@@ -181,19 +194,21 @@ def _admission_email_html(d: dict[str, Any]) -> str:
             f'<td style="padding:8px 12px;border-bottom:1px solid #eee">{escape(str(value or "—"))}</td></tr>'
         )
 
+    # Notifications intentionally exclude DOB, gender and address; the full record stays in MongoDB.
     fields = (
-        ("Child's Name", "child_name"), ("Date of Birth", "dob"), ("Gender", "gender"),
-        ("Class Applying", "class_applying"), ("Parent's Name", "parent_name"), ("Relation", "relation"),
-        ("Phone", "phone"), ("WhatsApp", "whatsapp"), ("Email", "email"), ("Address", "address"), ("Message", "message"),
+        ("Child's Name", "child_name"), ("Class Applying", "class_applying"),
+        ("Parent's Name", "parent_name"), ("Relation", "relation"),
+        ("Phone", "phone"), ("WhatsApp", "whatsapp"), ("Email", "email"),
     )
     rows = "".join(row(label, d.get(key)) for label, key in fields)
+    rows += row("Message", _brief(d.get("message"), 300))
     return (
         '<table role="presentation" width="100%" style="background:#F4F9FF;padding:24px">'
         '<tr><td><table role="presentation" width="100%" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;padding:24px;font-family:Arial,sans-serif;color:#0f172a">'
         '<tr><td><h2 style="margin:0 0 4px;color:#0369A1">New Admission Application</h2>'
         '<p style="margin:0 0 16px;color:#64748b;font-size:13px">Submitted on the Mini Millennials website</p>'
         f'<table role="presentation" width="100%" style="border-collapse:collapse;font-size:14px">{rows}</table>'
-        '<p style="font-size:12px;color:#94a3b8;margin-top:16px">Sent by Mini Millennials Preschool website. Please call the parent between 9:00 AM – 12:00 PM, Mon–Fri.</p>'
+        '<p style="font-size:12px;color:#94a3b8;margin-top:16px">Full details are in the admin panel. Sent by Mini Millennials Preschool website. Please call the parent between 9:00 AM – 12:00 PM, Mon–Fri.</p>'
         '</td></tr></table></td></tr></table>'
     )
 
@@ -204,7 +219,9 @@ async def _notify_owner_admission_email(doc: dict[str, Any]) -> dict[str, Any]:
             logger.warning("Admission email notification skipped because OWNER_EMAIL is not configured")
             return _result("skipped", "resend", "missing_owner_email")
         subject = f"New Admission Application — {doc.get('child_name', 'A child')} ({doc.get('class_applying', '')})"
-        return await send_email(to=OWNER_EMAIL, subject=subject, html=_admission_email_html(doc))
+        return await send_email(
+            to=OWNER_EMAIL, subject=subject, html=_admission_email_html(doc), reply_to=doc.get("email")
+        )
     except Exception as e:
         logger.error("Admission email notification failed: %s", type(e).__name__)
         return _result("failed", "resend", type(e).__name__)
@@ -255,11 +272,13 @@ async def notify_owner_admission_meta(doc: dict[str, Any]) -> dict[str, Any]:
         return _result("skipped", "meta", "missing_template")
     version = os.environ.get("WHATSAPP_API_VERSION", "v23.0")
     url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
+    # Template body order: {{1}} child, {{2}} class, {{3}} parent (relation), {{4}} contact.
+    # No DOB, gender or address.
     params = [
-        f"{doc.get('child_name')} ({doc.get('gender') or '-'}, DOB: {doc.get('dob') or '-'})",
-        doc.get("class_applying") or "-",
-        f"{doc.get('parent_name')} ({doc.get('relation') or '-'})",
-        f"{doc.get('phone')} | WA: {doc.get('whatsapp') or '-'} | {doc.get('email')}",
+        _wa_param(doc.get("child_name")),
+        _wa_param(doc.get("class_applying")),
+        _wa_param(f"{doc.get('parent_name') or '-'} ({doc.get('relation') or '-'})"),
+        _wa_param(f"{doc.get('phone') or '-'} | WA: {doc.get('whatsapp') or '-'} | {doc.get('email') or '-'}"),
     ]
     results = [
         await _meta_send(url, token, _meta_template_payload(num, template_name, params))
@@ -281,11 +300,12 @@ async def notify_owner_enquiry_meta(doc: dict[str, Any]) -> dict[str, Any]:
         return _result("skipped", "meta", "missing_template")
     version = os.environ.get("WHATSAPP_API_VERSION", "v23.0")
     url = f"https://graph.facebook.com/{version}/{phone_id}/messages"
+    # Template body order: {{1}} parent, {{2}} child, {{3}} contact, {{4}} message.
     params = [
-        doc.get("parent_name") or "-",
-        doc.get("child_name") or "-",
-        f"{doc.get('phone') or '-'} | {doc.get('email') or '-'}",
-        doc.get("message") or "-",
+        _wa_param(doc.get("parent_name")),
+        _wa_param(doc.get("child_name")),
+        _wa_param(f"{doc.get('phone') or '-'} | {doc.get('email') or '-'}"),
+        _wa_param(doc.get("message"), 300),
     ]
     results = [
         await _meta_send(url, token, _meta_template_payload(num, template_name, params))
@@ -304,9 +324,10 @@ def _enquiry_email_html(d: dict[str, Any]) -> str:
     fields = (
         ("Parent's Name", "parent_name"), ("Child's Name", "child_name"), ("Child's Age", "child_age"),
         ("Phone", "phone"), ("Email", "email"), ("Program", "program"),
-        ("Preferred Timing", "preferred_timing"), ("Visit Date", "visit_date"), ("Message", "message"),
+        ("Preferred Timing", "preferred_timing"), ("Visit Date", "visit_date"),
     )
     rows = "".join(row(label, d.get(key)) for label, key in fields)
+    rows += row("Message", _brief(d.get("message"), 300))
     return (
         '<table role="presentation" width="100%" style="background:#F4F9FF;padding:24px">'
         '<tr><td><table role="presentation" width="100%" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;padding:24px;font-family:Arial,sans-serif;color:#0f172a">'
@@ -323,7 +344,9 @@ async def _notify_owner_enquiry_email(doc: dict[str, Any]) -> dict[str, Any]:
         return _result("skipped", "resend", "missing_owner_email")
     try:
         subject = f"New Enquiry — {doc.get('child_name', 'A child')}"
-        return await send_email(to=OWNER_EMAIL, subject=subject, html=_enquiry_email_html(doc))
+        return await send_email(
+            to=OWNER_EMAIL, subject=subject, html=_enquiry_email_html(doc), reply_to=doc.get("email")
+        )
     except Exception as e:
         logger.error("Enquiry email notification failed: %s", type(e).__name__)
         return _result("failed", "resend", type(e).__name__)

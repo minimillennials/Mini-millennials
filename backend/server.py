@@ -9,12 +9,15 @@ import uuid
 import asyncio
 import logging
 import re
+import json
+import time
+from collections import defaultdict, deque
 from datetime import date, datetime, timezone, timedelta
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import bcrypt
 import jwt
-from fastapi import FastAPI, APIRouter, HTTPException, Depends
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -24,7 +27,14 @@ mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ["DB_NAME"]]
 
-app = FastAPI(title="Little Sprouts Preschool API")
+# Interactive API docs are off unless explicitly enabled (ENABLE_API_DOCS=true), e.g. for local dev.
+_DOCS_ENABLED = os.environ.get("ENABLE_API_DOCS", "").strip().lower() in ("1", "true", "yes")
+app = FastAPI(
+    title="Little Sprouts Preschool API",
+    docs_url="/docs" if _DOCS_ENABLED else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _DOCS_ENABLED else None,
+)
 api_router = APIRouter(prefix="/api")
 
 JWT_SECRET = os.environ["JWT_SECRET"]
@@ -47,6 +57,10 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+
+# Used to spend the same bcrypt time when the email is unknown (avoids revealing which emails exist).
+_DUMMY_HASH = bcrypt.hashpw(b"not-a-real-password", bcrypt.gensalt()).decode("utf-8")
 
 
 def create_token(email: str) -> str:
@@ -75,6 +89,74 @@ async def get_admin(creds: HTTPAuthorizationCredentials = Depends(security)):
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
+
+
+# ---------- Rate limiting (in-memory, per process) ----------
+# Fine for a single worker. With several workers/instances each keeps its own counters;
+# move to a shared store (or the reverse proxy) if the app is scaled out.
+_TRUST_PROXY = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+_rate_hits: dict[str, deque] = defaultdict(deque)
+
+
+def _client_ip(request: Request) -> str:
+    if _TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limit(name: str, limit: int, window_seconds: int):
+    async def dependency(request: Request):
+        now = time.monotonic()
+        key = f"{name}:{_client_ip(request)}"
+        hits = _rate_hits[key]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= limit:
+            retry_after = max(1, int(window_seconds - (now - hits[0])))
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please try again later.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        hits.append(now)
+        if len(_rate_hits) > 10000:
+            for stale in [k for k, v in _rate_hits.items() if not v or now - v[-1] > 3600]:
+                _rate_hits.pop(stale, None)
+    return dependency
+
+
+login_rate_limit = rate_limit("login", 10, 15 * 60)
+form_rate_limit = rate_limit("form", 5, 10 * 60)
+
+
+# ---------- Background notifications ----------
+_background_tasks: set = set()
+
+
+async def _notify_and_record(collection, doc: dict, notifier) -> None:
+    """Run the owner notification and store the outcome (no PII) on the record."""
+    try:
+        result = await notifier(doc)
+    except Exception as e:
+        logger.error("Notification task failed: %s", type(e).__name__)
+        result = {"status": "failed", "reason": type(e).__name__}
+    try:
+        await collection.update_one(
+            {"id": doc["id"]},
+            {"$set": {"notifications": result, "notified_at": datetime.now(timezone.utc).isoformat()}},
+        )
+    except Exception as e:
+        logger.error("Could not store notification status: %s", type(e).__name__)
+
+
+def _spawn_notification(collection, doc: dict, notifier) -> None:
+    # Keep a reference so the task is not garbage-collected mid-flight.
+    task = asyncio.create_task(_notify_and_record(collection, doc, notifier))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 class LoginInput(BaseModel):
@@ -246,9 +328,35 @@ class GalleryInput(BaseModel):
     caption: str = ""
     category: str = "Classrooms"
 
+    @field_validator("url", mode="before")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        cleaned = _required_text(value, "Image URL", 2000)
+        if not isinstance(cleaned, str):
+            return cleaned
+        is_https = cleaned.lower().startswith("https://") and len(cleaned) > len("https://")
+        is_site_path = cleaned.startswith("/") and not cleaned.startswith("//")
+        if (not is_https and not is_site_path) or re.search(r"\s", cleaned):
+            raise ValueError("Image URL must start with https:// (or be a site path like /photo.jpg)")
+        return cleaned
 
-class StatusInput(BaseModel):
-    status: str
+    @field_validator("caption", mode="before")
+    @classmethod
+    def validate_caption(cls, value: str) -> str:
+        return _optional_text(value, "Caption", 200)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def validate_category(cls, value: str) -> str:
+        return _required_text(value, "Category", 50)
+
+
+class EnquiryStatusInput(BaseModel):
+    status: Literal["New", "Contacted", "Tour Scheduled"]
+
+
+class AdmissionStatusInput(BaseModel):
+    status: Literal["New", "Contacted", "Visit Scheduled", "Admitted"]
 
 
 class AdmissionInput(BaseModel):
@@ -400,16 +508,16 @@ async def root():
     return {"status": "ok", "service": "Little Sprouts Preschool API"}
 
 
-@api_router.post("/auth/login")
+@api_router.post("/auth/login", dependencies=[Depends(login_rate_limit)])
 async def login(payload: LoginInput):
     email = payload.email.lower().strip()
     user = await db.users.find_one({"email": email})
     password_valid = False
-    if user:
-        try:
-            password_valid = verify_password(payload.password, user.get("password_hash", ""))
-        except (TypeError, ValueError):
-            password_valid = False
+    try:
+        stored_hash = user.get("password_hash", "") if user else ""
+        password_valid = verify_password(payload.password, stored_hash or _DUMMY_HASH) and bool(user and stored_hash)
+    except (TypeError, ValueError):
+        password_valid = False
     if not user or not password_valid or user.get("role") != "admin":
         raise HTTPException(status_code=401, detail="Invalid email or password")
     token = create_token(email)
@@ -430,11 +538,61 @@ async def get_content():
     return doc
 
 
+_CONTENT_MAX_BYTES = 200_000
+_CONTENT_MAX_STRING = 5000
+_CONTENT_MAX_LIST = 100
+_CONTENT_MAX_DEPTH = 5
+
+
+def _check_content_value(value: Any, path: str, depth: int = 0) -> None:
+    if depth > _CONTENT_MAX_DEPTH:
+        raise HTTPException(status_code=422, detail=f"{path}: nested too deeply")
+    if value is None or isinstance(value, (bool, int, float)):
+        return
+    if isinstance(value, str):
+        if len(value) > _CONTENT_MAX_STRING:
+            raise HTTPException(status_code=422, detail=f"{path}: text is too long")
+        return
+    if isinstance(value, list):
+        if len(value) > _CONTENT_MAX_LIST:
+            raise HTTPException(status_code=422, detail=f"{path}: too many items")
+        for index, item in enumerate(value):
+            _check_content_value(item, f"{path}[{index}]", depth + 1)
+        return
+    if isinstance(value, dict):
+        for child_key, child in value.items():
+            if not isinstance(child_key, str) or child_key.startswith("$") or "." in child_key:
+                raise HTTPException(status_code=422, detail=f"{path}: invalid field name")
+            _check_content_value(child, f"{path}.{child_key}", depth + 1)
+        return
+    raise HTTPException(status_code=422, detail=f"{path}: unsupported value")
+
+
+def _sanitize_content(payload: dict) -> dict:
+    """Keep only known top-level content fields, with the same type as the defaults."""
+    try:
+        size = len(json.dumps(payload))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Invalid content payload")
+    if size > _CONTENT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Content is too large")
+    clean: dict[str, Any] = {}
+    for field, value in payload.items():
+        if field == "key" or field not in DEFAULT_CONTENT:
+            continue  # unknown fields are ignored, never written
+        expected = type(DEFAULT_CONTENT[field])
+        if not isinstance(value, expected):
+            raise HTTPException(status_code=422, detail=f"{field}: expected {expected.__name__}")
+        _check_content_value(value, field)
+        clean[field] = value
+    return clean
+
+
 @api_router.put("/content")
 async def update_content(payload: dict, admin=Depends(get_admin)):
-    payload.pop("key", None)
-    payload.pop("_id", None)
-    await db.site_content.update_one({"key": "main"}, {"$set": payload}, upsert=True)
+    clean = _sanitize_content(payload)
+    if clean:
+        await db.site_content.update_one({"key": "main"}, {"$set": clean}, upsert=True)
     return await db.site_content.find_one({"key": "main"}, {"_id": 0})
 
 
@@ -459,7 +617,7 @@ async def delete_gallery_item(item_id: str, admin=Depends(get_admin)):
     return {"deleted": True}
 
 
-@api_router.post("/enquiries")
+@api_router.post("/enquiries", dependencies=[Depends(form_rate_limit)])
 async def create_enquiry(payload: EnquiryInput):
     enquiry = {
         "id": str(uuid.uuid4()),
@@ -468,7 +626,7 @@ async def create_enquiry(payload: EnquiryInput):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.enquiries.insert_one(enquiry)
-    asyncio.create_task(notify_owner_enquiry(enquiry))
+    _spawn_notification(db.enquiries, enquiry, notify_owner_enquiry)
     return {"id": enquiry["id"], "message": "Enquiry received"}
 
 
@@ -478,7 +636,7 @@ async def list_enquiries(admin=Depends(get_admin)):
 
 
 @api_router.patch("/enquiries/{enquiry_id}")
-async def update_enquiry_status(enquiry_id: str, payload: StatusInput, admin=Depends(get_admin)):
+async def update_enquiry_status(enquiry_id: str, payload: EnquiryStatusInput, admin=Depends(get_admin)):
     result = await db.enquiries.update_one({"id": enquiry_id}, {"$set": {"status": payload.status}})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Enquiry not found")
@@ -493,7 +651,7 @@ async def delete_enquiry(enquiry_id: str, admin=Depends(get_admin)):
     return {"deleted": True}
 
 
-@api_router.post("/admissions")
+@api_router.post("/admissions", dependencies=[Depends(form_rate_limit)])
 async def create_admission(payload: AdmissionInput):
     doc = {
         "id": str(uuid.uuid4()),
@@ -502,7 +660,7 @@ async def create_admission(payload: AdmissionInput):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.admissions.insert_one(doc)
-    asyncio.create_task(notify_owner_admission(doc))
+    _spawn_notification(db.admissions, doc, notify_owner_admission)
     return {"id": doc["id"], "message": "Admission application received"}
 
 
@@ -512,7 +670,7 @@ async def list_admissions(admin=Depends(get_admin)):
 
 
 @api_router.patch("/admissions/{admission_id}")
-async def update_admission_status(admission_id: str, payload: StatusInput, admin=Depends(get_admin)):
+async def update_admission_status(admission_id: str, payload: AdmissionStatusInput, admin=Depends(get_admin)):
     result = await db.admissions.update_one({"id": admission_id}, {"$set": {"status": payload.status}})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Application not found")
@@ -529,17 +687,53 @@ async def delete_admission(admission_id: str, admin=Depends(get_admin)):
 
 app.include_router(api_router)
 
+_PUBLIC_CACHEABLE = ("/api/content", "/api/gallery")
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
+    if not request.url.path.startswith(_PUBLIC_CACHEABLE):
+        response.headers["Cache-Control"] = "no-store"  # auth, enquiries, admissions: never cache
+    return response
+
+
+# Auth uses a Bearer header (no cookies), so credentials are not needed.
+# Set CORS_ORIGINS to the production site origin(s), comma-separated, e.g. https://minimillennials.in
+_cors_origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
+if "*" in _cors_origins:
+    logger.warning("CORS_ORIGINS allows every origin; set it to the production site origin before deploying")
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_origins=_cors_origins,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+
+def _check_secret_strength() -> None:
+    """Warn in development; refuse to start in production (APP_ENV=production) with weak secrets."""
+    problems = []
+    if len(JWT_SECRET) < 32:
+        problems.append("JWT_SECRET must be at least 32 characters")
+    if len(ADMIN_PASSWORD) < 12 or ADMIN_PASSWORD.isalnum() and (ADMIN_PASSWORD.islower() or ADMIN_PASSWORD.isdigit()):
+        problems.append("ADMIN_PASSWORD must be at least 12 characters and not just lowercase letters/digits")
+    if not problems:
+        return
+    if os.environ.get("APP_ENV", "").strip().lower() == "production":
+        raise RuntimeError("Weak configuration: " + "; ".join(problems))
+    for problem in problems:
+        logger.warning("Weak configuration (blocked when APP_ENV=production): %s", problem)
 
 
 @app.on_event("startup")
 async def startup():
+    _check_secret_strength()
     await db.users.create_index("email", unique=True)
     await db.enquiries.create_index("created_at")
     existing = await db.users.find_one({"email": ADMIN_EMAIL})
