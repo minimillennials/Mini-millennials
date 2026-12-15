@@ -88,3 +88,8 @@ credentials.json
 *.key
 .credentials
 archive.zip
+
+# Stray local files (not part of the project)
+/-mainbackend.venvScriptsactivate.bat
+/.gitconfig
+/package-lock.json
