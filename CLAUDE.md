@@ -38,12 +38,12 @@ frontend/src/constants/testIds/  data-testid registry (auth.js, home.js)
 frontend/public/           index.html (SEO/JSON-LD), logo.png/.webp, classroom-1..5.jpg, play-1..3.jpg, robots.txt, sitemap.xml
 frontend/plugins/health-check/   optional webpack health endpoints (ENABLE_HEALTH_CHECK=true)
 memory/PRD.md              product history/requirements log
-tests/__init__.py          EMPTY — no tests exist
+backend/tests/            pytest suite (171 tests; fake in-memory Mongo, no network) — see §12–13. Root tests/ is an unused empty package
 auth_testing.md, test_result.md, design_guidelines.json, .emergent/   Emergent tooling/docs
 ```
 
 ## 5. Frontend Architecture
-- **Routes** (`App.js`): `/` Home, `/prospectus` Prospectus, `/admission` Admission, `/admin` Admin. No 404 route.
+- **Routes** (`App.js`): `/` Home, `/prospectus` Prospectus, `/admission` Admission, `/admin` Admin, `*` NotFound (404 page). The static host must serve `index.html` for these paths (SPA fallback).
 - **Home** (`pages/Home.jsx`): starts Lenis, shows loader/error state from `useSite()`, then composes Navbar → Hero → Marquee → About → Classes → WhyUs → PlayArea → Gallery → Contact (enquiry form + FAQ + map) → Footer.
 - **State**: `SiteContext` holds `content`, `gallery`, `loading`, `error`, `refresh`, `setContent`, `setGallery`. Fetches `/content` and `/gallery` in parallel on mount. No Redux; react-query provider exists but data fetching uses axios directly.
 - **Admin** (`pages/Admin.jsx`): login form → `/auth/login`, session check via `/auth/me`; tabs `overview | content | gallery | enquiries | admissions`.
@@ -108,7 +108,7 @@ Single role (admin). Login → bcrypt check → HS256 JWT (12 h, claims `sub`, `
 # backend (run from backend/; uvicorn command is inferred, not scripted) 
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements-dev.txt
 uvicorn server:app --reload --port 8001      # port is an assumption; match REACT_APP_BACKEND_URL
-pytest                                        # addopts forces -n 2 --dist loadscope; serial: pytest -n 0
+pytest -W ignore                              # from backend/; addopts forces -n 2 --dist loadscope; serial: pytest -n 0 (needs requirements-dev.txt)
 # frontend (from frontend/; packageManager declared yarn)
 yarn install ; yarn start ; yarn build ; yarn test     # craco-wrapped react-scripts
 ```
@@ -133,7 +133,8 @@ Backend actually used: fastapi, motor, pydantic, bcrypt, PyJWT, httpx, python-do
 2. Stale naming: API title/root say "Little Sprouts Preschool"; `ls_token` localStorage key; PRD still mentions Twilio/Emergent email proxy (removed from code) and some old facts (e.g. Mon–Sat timings, misspelled email) later superseded.
 3. `DEFAULT_CONTENT` still seeds `fees` and a "meals" FAQ although the PRD says these were removed from the site.
 4. Rate limiting is in-memory per process (not shared across workers); JWT in localStorage; no change-password flow; deprecated `@app.on_event`.
-5. No automated tests (`tests/` empty; `test_result.md` is Emergent protocol file). Admin password is reset from env on every startup if different.
+5. Backend tests cover auth, content/gallery, forms, notifications (Resend/Meta mocked) and security config; no frontend or real-Mongo/real-provider tests. `test_result.md` is an Emergent protocol file. Admin password is reset from env on every startup if different.
+   - Test rules: env is set in `tests/conftest.py` before importing `server` (blank notification vars so `.env` keys never load); `server.db` is faked; real outbound HTTP is blocked (use the `mock_http` fixture). A notification email is blocked (reported `failed`) if user text contains a credential-ask phrase (e.g. "reply with your password"); the submission is still saved.
 6. react-query unused. Frontend `npm audit` reports many advisories, nearly all in CRA build/dev-server tooling (react-scripts) that is not shipped; direct deps flagged: axios, postcss, zod (upgrade axios/zod; test the build).
 7. Working tree: uncommitted edits in AdmissionsList, EnquiriesList, SiteContext, Home; untracked stray files (`-mainbackend.venvScriptsactivate.bat`, `.gitconfig`, root `package-lock.json`); both `yarn` and npm lockfiles in `frontend/`.
 8. **[UNVERIFIED]**: exact backend port/start command, deployment target, Prospectus/Contact/Hero internals (skimmed only), whether `.env` values are valid.
