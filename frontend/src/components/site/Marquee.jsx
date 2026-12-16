@@ -7,7 +7,6 @@ const ITEMS = [
   "STEAM Activities",
   "1:8 Teacher Ratio",
   "Toddler to Kindergarten",
-  "Fresh In-House Meals",
   "Daily Photo Updates",
 ];
 
