@@ -1,5 +1,9 @@
 import axios from "axios";
 
+// Uploaded photos are saved as backend paths (/api/media/<id>); other URLs are used as they are.
+export const mediaUrl = (url) =>
+  url?.startsWith("/api/") ? `${process.env.REACT_APP_BACKEND_URL}${url}` : url;
+
 export const api = axios.create({
   baseURL: `${process.env.REACT_APP_BACKEND_URL}/api`,
 });

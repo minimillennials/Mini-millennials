@@ -11,6 +11,7 @@ ADMIN_ROUTES = [
     ("get", "/api/admissions"),
     ("put", "/api/content"),
     ("post", "/api/gallery"),
+    ("post", "/api/gallery/upload"),
     ("delete", "/api/gallery/some-id"),
     ("patch", "/api/enquiries/some-id"),
     ("delete", "/api/enquiries/some-id"),

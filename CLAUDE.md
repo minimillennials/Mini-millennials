@@ -67,6 +67,7 @@ auth_testing.md, test_result.md, design_guidelines.json, .emergent/   Emergent t
 | `users` | email (unique), password_hash (bcrypt), name, role="admin", created_at |
 | `site_content` | single doc `key:"main"`: school_name, tagline, hero_line1-3, hero_subtitle, hero_image, established, admissions_note, about_intro, founder_*, stats[], chapters[], classes[], fees[], timings[], faqs[], contact{phone, phone2, email, address, hours, map_url, instagram, facebook}, seo{title, description, keywords} |
 | `gallery` | id (uuid), url, caption, category |
+| `gallery_files` | id (uuid, unique), content_type, data (binary, ≤5 MB), size, created_at — uploaded photos; the gallery entry's `url` is `/api/media/<id>` (frontend resolves it with `mediaUrl()` in `lib/api.js`) |
 | `enquiries` | id, parent_name, child_name, child_age, phone, email, program, preferred_timing, visit_date, message, status, created_at |
 | `admissions` | id, child_name, dob, gender, class_applying, parent_name, relation, phone, whatsapp, email, address, message, status, created_at |
 No migrations: schema changes to content go through `DEFAULT_CONTENT` (only applied if doc is missing) — existing DBs need an admin edit or manual update.
@@ -81,7 +82,9 @@ No migrations: schema changes to content go through `DEFAULT_CONTENT` (only appl
 | PUT `/content` | admin | only top-level keys present in `DEFAULT_CONTENT` with matching type are written (others ignored); size/depth/length caps |
 | GET `/gallery` | – | up to 200 |
 | POST `/gallery` | admin | `{url, caption, category}` |
-| DELETE `/gallery/{id}` | admin | 404 if missing |
+| POST `/gallery/upload?caption=&category=` | admin | body = raw image bytes; JPG/PNG/WEBP/GIF by file signature, ≤5 MB (415/413); stores in `gallery_files` and creates the gallery entry |
+| GET `/media/{id}` | – | serves an uploaded photo (long-cached, cross-origin) |
+| DELETE `/gallery/{id}` | admin | 404 if missing; also removes the uploaded file if no other entry uses it |
 | POST `/enquiries` | – | validated; rate-limited 5/10 min/IP; → notifications, outcome stored in `notifications` field |
 | GET `/enquiries` | admin | newest first, max 500 |
 | PATCH/DELETE `/enquiries/{id}` | admin | `{status}` |

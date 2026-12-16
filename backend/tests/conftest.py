@@ -132,6 +132,7 @@ class FakeDB:
         self.admissions = FakeCollection()
         self.site_content = FakeCollection()
         self.gallery = FakeCollection()
+        self.gallery_files = FakeCollection()
 
 
 # ---------- Fixtures ----------

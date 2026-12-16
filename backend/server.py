@@ -17,11 +17,11 @@ from typing import Any, Literal, Optional
 
 import bcrypt
 import jwt
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
@@ -609,11 +609,96 @@ async def add_gallery_item(payload: GalleryInput, admin=Depends(get_admin)):
     return item
 
 
+# Uploaded photos live in MongoDB (`gallery_files`), so they survive redeploys on hosts with an
+# ephemeral disk. One document per file: the size cap keeps it well under MongoDB's 16 MB limit.
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+_MEDIA_PREFIX = "/api/media/"
+
+
+def _sniff_image_type(data: bytes) -> Optional[str]:
+    """Identify the image from its leading bytes; the client's Content-Type is not trusted."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+async def _read_upload(request: Request) -> bytes:
+    too_large = HTTPException(status_code=413, detail="Image is too large (maximum 5 MB)")
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+        raise too_large
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise too_large
+    return bytes(data)
+
+
+# The body is the raw file. It is read inside the handler, i.e. only after get_admin has passed.
+@api_router.post("/gallery/upload")
+async def upload_gallery_item(
+    request: Request, caption: str = "", category: str = "Classrooms", admin=Depends(get_admin)
+):
+    file_id = str(uuid.uuid4())
+    try:
+        payload = GalleryInput(url=f"{_MEDIA_PREFIX}{file_id}", caption=caption, category=category)
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail="; ".join(err["msg"] for err in e.errors()))
+    data = await _read_upload(request)
+    content_type = _sniff_image_type(data)
+    if content_type is None:
+        raise HTTPException(status_code=415, detail="Only JPG, PNG, WEBP or GIF images are allowed")
+    await db.gallery_files.insert_one({
+        "id": file_id,
+        "content_type": content_type,
+        "data": data,
+        "size": len(data),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    item = {"id": str(uuid.uuid4()), **payload.model_dump()}
+    try:
+        await db.gallery.insert_one(item)
+    except Exception:
+        await db.gallery_files.delete_one({"id": file_id})  # do not leave an orphaned file
+        raise
+    item.pop("_id", None)
+    return item
+
+
+@api_router.get("/media/{file_id}")
+async def get_media(file_id: str):
+    doc = await db.gallery_files.find_one({"id": file_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Image not found")
+    return Response(
+        content=bytes(doc["data"]),
+        media_type=doc["content_type"],
+        headers={
+            # An id is never reused for different bytes.
+            "Cache-Control": "public, max-age=31536000, immutable",
+            # The website is on a different site from the API and must be able to show the image.
+            "Cross-Origin-Resource-Policy": "cross-origin",
+        },
+    )
+
+
 @api_router.delete("/gallery/{item_id}")
 async def delete_gallery_item(item_id: str, admin=Depends(get_admin)):
+    item = await db.gallery.find_one({"id": item_id}, {"_id": 0})
     result = await db.gallery.delete_one({"id": item_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Image not found")
+    url = (item or {}).get("url", "")
+    # Remove the stored file unless another gallery entry still shows it.
+    if url.startswith(_MEDIA_PREFIX) and await db.gallery.count_documents({"url": url}) == 0:
+        await db.gallery_files.delete_one({"id": url[len(_MEDIA_PREFIX):]})
     return {"deleted": True}
 
 
@@ -697,7 +782,8 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("Cross-Origin-Resource-Policy", "same-site")
-    if not request.url.path.startswith(_PUBLIC_CACHEABLE):
+    is_media = request.url.path.startswith(_MEDIA_PREFIX) and response.status_code == 200
+    if not is_media and not request.url.path.startswith(_PUBLIC_CACHEABLE):
         response.headers["Cache-Control"] = "no-store"  # auth, enquiries, admissions: never cache
     return response
 
@@ -736,6 +822,7 @@ async def startup():
     _check_secret_strength()
     await db.users.create_index("email", unique=True)
     await db.enquiries.create_index("created_at")
+    await db.gallery_files.create_index("id", unique=True)
     existing = await db.users.find_one({"email": ADMIN_EMAIL})
     if existing is None:
         await db.users.insert_one({

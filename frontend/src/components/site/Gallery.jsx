@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { X, Camera } from "lucide-react";
 import { useSite } from "@/context/SiteContext";
 import Reveal from "@/components/site/Reveal";
+import { mediaUrl } from "@/lib/api";
 
 const SPANS = [
   "md:col-span-2 md:row-span-2",
@@ -74,7 +75,7 @@ export default function Gallery() {
                 data-testid={`gallery-item-${item.id}`}
               >
                 <img
-                  src={item.url}
+                  src={mediaUrl(item.url)}
                   alt={item.caption || item.category}
                   loading="lazy"
                   className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110"
@@ -115,7 +116,7 @@ export default function Gallery() {
               className="max-w-4xl w-full"
               onClick={(e) => e.stopPropagation()}
             >
-              <img src={selected.url} alt={selected.caption} className="w-full max-h-[70vh] object-cover rounded-3xl shadow-2xl" />
+              <img src={mediaUrl(selected.url)} alt={selected.caption} className="w-full max-h-[70vh] object-cover rounded-3xl shadow-2xl" />
               <figcaption className="mt-4 flex items-center gap-3 justify-center">
                 <Camera className="w-4 h-4 text-sprout" />
                 <span className="text-white font-semibold">{selected.caption}</span>
