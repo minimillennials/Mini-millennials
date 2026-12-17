@@ -27,7 +27,9 @@ It does two jobs:
 
 ### Alerts
 
-The system can send the school an **email** when a parent submits a form. Each one works only after it has been set up (see the handover checklist). Submissions are saved in the admin area either way.
+The system can send the school an **email** when a parent submits a form. It works only after it has been set up (see the handover checklist). Submissions are saved in the admin area either way.
+
+**WhatsApp alerts (beta):** planned for a future update. This feature is on hold for now.
 
 ## What the website does not do
 
