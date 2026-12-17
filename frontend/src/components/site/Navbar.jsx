@@ -78,16 +78,15 @@ export default function Navbar() {
       data-testid="site-navbar"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="relative flex items-center justify-center py-3.5">
+        <div className="flex items-center justify-between py-3">
           <button onClick={() => go({ type: "home" })} className="group" data-testid="nav-logo" aria-label="Go to home">
             <img src="/logo.png" alt={`${content?.school_name || "MINI MILLENNIALS"} logo`} className="h-14 sm:h-16 w-auto drop-shadow-lg transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-2" />
           </button>
-          <button className="lg:hidden text-white p-2 absolute right-0 top-1/2 -translate-y-1/2" onClick={() => setOpen(!open)} data-testid="nav-mobile-toggle" aria-label="Toggle menu">
+          <button className="lg:hidden text-white p-2" onClick={() => setOpen(!open)} data-testid="nav-mobile-toggle" aria-label="Toggle menu">
             {open ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
           </button>
-        </div>
 
-        <nav className="hidden lg:flex items-center justify-center gap-5 xl:gap-7 pb-4 -mt-1">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-7">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.label}
@@ -163,7 +162,8 @@ export default function Navbar() {
                 )}
               </AnimatePresence>
             </div>
-        </nav>
+          </nav>
+        </div>
       </div>
 
       <AnimatePresence>

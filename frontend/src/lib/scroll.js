@@ -2,7 +2,7 @@ export const scrollToId = (hash) => {
   const el = document.querySelector(hash);
   if (!el) return;
   if (window.__lenis) {
-    window.__lenis.scrollTo(el, { offset: -140 });
+    window.__lenis.scrollTo(el, { offset: -90 });
   } else {
     el.scrollIntoView({ behavior: "smooth" });
   }
