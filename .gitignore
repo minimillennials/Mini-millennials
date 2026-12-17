@@ -93,3 +93,6 @@ archive.zip
 /-mainbackend.venvScriptsactivate.bat
 /.gitconfig
 /package-lock.json
+
+# Private handover documentation (share directly, never commit)
+/docs/
