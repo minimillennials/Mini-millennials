@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /admin
 
-Sitemap: https://preschool-hub-56.preview.emergentagent.com/sitemap.xml
+Sitemap: https://minimillennials.in/sitemap.xml
