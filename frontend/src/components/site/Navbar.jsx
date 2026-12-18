@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Menu, X, ChevronDown, Phone, Mail } from "lucide-react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -28,6 +28,24 @@ export default function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
+  const contactRef = useRef(null);
+
+  // Close the Contact Us dropdown on any click/tap outside it, or on Escape.
+  useEffect(() => {
+    if (!contactOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (contactRef.current && !contactRef.current.contains(event.target)) setContactOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setContactOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [contactOpen]);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 40);
@@ -100,7 +118,7 @@ export default function Navbar() {
               </button>
             ))}
 
-            <div className="relative">
+            <div className="relative" ref={contactRef}>
               <button
                 onClick={() => setContactOpen(!contactOpen)}
                 className="flex items-center gap-1.5 text-sm font-bold text-white/75 hover:text-sprout transition-colors duration-300"
