@@ -101,8 +101,8 @@ export default function Contact() {
           </h2>
         </Reveal>
 
-        <div className="mt-14 grid lg:grid-cols-2 gap-10">
-          <div data-testid="faq-list">
+        <div className="mt-14 grid gap-10 lg:grid-cols-2 lg:grid-rows-[auto_1fr] lg:gap-y-0">
+          <div className="lg:col-start-1 lg:row-start-1" data-testid="faq-list">
             <h3 className="font-display font-semibold text-xl text-navy mb-5">Frequently asked questions</h3>
             <div className="flex flex-col gap-3">
               {content.faqs?.map((f, i) => (
@@ -141,7 +141,7 @@ export default function Contact() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-6 lg:col-start-2 lg:row-start-1 lg:row-span-2">
             {submitted ? (
               <div className="bg-navy-dark rounded-3xl p-8 text-center" data-testid="enquiry-success">
                 <span className="w-14 h-14 rounded-full bg-sprout flex items-center justify-center mx-auto">
@@ -200,7 +200,7 @@ export default function Contact() {
                   return (
                     <div key={card.label} className="bg-white rounded-2xl border border-slate-200 p-5 hover:border-sprout transition-all duration-300 sm:col-span-2" data-testid={card.testid}>
                       <div className="flex items-center gap-4">
-                        <span className="w-11 h-11 rounded-2xl bg-sprout flex items-center justify-center shrink-0">
+                        <span className="w-11 h-11 shrink-0 aspect-square rounded-2xl bg-sprout flex items-center justify-center">
                           <Share2 className="w-5 h-5 text-navy-dark" />
                         </span>
                         <p className="text-xs font-bold uppercase tracking-widest text-slate-400">{card.label} — tap to open</p>
@@ -213,7 +213,7 @@ export default function Contact() {
                   return (
                     <div key={card.label} className="bg-white rounded-2xl border border-slate-200 p-5 hover:border-sprout transition-all duration-300" data-testid={card.testid}>
                       <div className="flex items-center gap-4">
-                        <span className="w-11 h-11 rounded-2xl bg-sprout flex items-center justify-center shrink-0">
+                        <span className="w-11 h-11 shrink-0 aspect-square rounded-2xl bg-sprout flex items-center justify-center">
                           <Phone className="w-5 h-5 text-navy-dark" />
                         </span>
                         <p className="text-xs font-bold uppercase tracking-widest text-slate-400">{card.label}</p>
@@ -241,12 +241,14 @@ export default function Contact() {
                 }
                 const Inner = (
                   <>
-                    <span className="w-11 h-11 rounded-2xl bg-sprout flex items-center justify-center transition-transform duration-300 group-hover:rotate-12">
+                    <span className="w-11 h-11 shrink-0 aspect-square rounded-2xl bg-sprout flex items-center justify-center transition-transform duration-300 group-hover:rotate-12">
                       <card.icon className="w-5 h-5 text-navy-dark" />
                     </span>
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-xs font-bold uppercase tracking-widest text-slate-400">{card.label}</p>
-                      <p className="mt-1 text-sm font-bold text-navy leading-snug break-all">{card.value}</p>
+                      <p className="mt-1 text-sm font-bold text-navy leading-snug break-words">
+                        {String(card.value ?? "").split("@").map((part, i) => (i ? <span key={i}>@<wbr />{part}</span> : part))}
+                      </p>
                     </div>
                   </>
                 );
@@ -262,6 +264,8 @@ export default function Contact() {
               })}
             </div>
 
+          </div>
+          <div className="flex flex-col gap-6 lg:col-start-1 lg:row-start-2 lg:mt-8" data-testid="contact-left-extras">
             {c.map_url && (
               <Reveal delay={0.1}>
                 <div className="rounded-3xl overflow-hidden border border-slate-200 shadow-sm h-56" data-testid="contact-map">
